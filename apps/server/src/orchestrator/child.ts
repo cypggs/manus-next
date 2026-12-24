@@ -150,7 +150,8 @@ export class ChildExecutor {
         model: this.d.model,
         messages: this.messages,
         tools: CHILD_TOOL_SPECS,
-        toolChoice: withTools ? 'auto' : 'none'
+        toolChoice: withTools ? 'auto' : 'none',
+        temperature: 0.3
       },
       { signal: this.signal }
     );

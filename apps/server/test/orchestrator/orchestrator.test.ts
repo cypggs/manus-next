@@ -302,6 +302,169 @@ describe('Invisible Parent + Child dual-model engine (scripted LLM unit tests)',
     expect(engine.store.getSession('main')?.runState).toBe('idle');
   }, 20_000);
 
+  it('consecutive back-to-back interruptions (A side question + B steer in same ms) answer each once and inject steer', async () => {
+    const sandbox = new FakeSandbox();
+    const gate = makeDeferred();
+    const started = makeDeferred();
+    sandbox.hooks.onExec = async (cmd) => {
+      if (cmd.includes('slow-task')) {
+        started.resolve();
+        await gate.promise;
+        return { exitCode: 0, stdout: 'slow finished\n', stderr: '' };
+      }
+      return undefined;
+    };
+    const llm = routerLlm({
+      parent: async (req, turn) => {
+        if (turn === 1) {
+          return toolResult([{ name: 'dispatch_child_task', args: { goal: '生成报告文件', ack: '开始生成报告。' } }]);
+        }
+        const users = req.messages.filter((m) => m.role === 'user');
+        const lastUser = String(users[users.length - 1]?.content ?? '');
+        if (lastUser.includes('化学式')) {
+          // Simulate Turn A thinking while B is already persisted to DB before A's reply commits.
+          await new Promise((r) => setTimeout(r, 40));
+          return toolResult([{ name: 'answer_side_question', args: { answer: '水的化学式是 H₂O，任务继续运行。' } }]);
+        }
+        if (lastUser.includes('文件名改')) {
+          return toolResult([
+            {
+              name: 'steer_active_child_task',
+              args: { directive: '最终文件改名为 steered-9000.txt，内容写 STEERED_OK_9000', mode: 'inject', ack: '收到，文件名改为 steered-9000.txt。' }
+            }
+          ]);
+        }
+        return textResult('收到');
+      },
+      child: (_req, turn) => {
+        if (turn === 1) return toolResult([{ name: 'sandbox_bash', args: { command: 'slow-task' } }]);
+        if (turn === 2) {
+          return toolResult([{ name: 'sandbox_write_file', args: { path: 'steered-9000.txt', content: 'STEERED_OK_9000' } }]);
+        }
+        return textResult('已按新文件名交付');
+      }
+    });
+    const { engine } = createEngine(sandbox, llm, {}, { autoMemoryExtraction: false });
+    trackEngine(engine);
+
+    engine.postUserMessage('main', { content: '帮我生成一份报告' });
+    await started.promise;
+    const taskId = engine.getActiveTask('main')!.id;
+
+    // Back-to-back: both user messages land in SQLite before Turn A finishes.
+    const rA = engine.postUserMessage('main', { content: '顺便问一下，水的化学式是什么？不用停下手头工作。' });
+    const rB = engine.postUserMessage('main', { content: '等等，输出文件名改成 steered-9000.txt，内容加上标记。' });
+    expect(rA.activeTaskId).toBe(taskId);
+    expect(rB.activeTaskId).toBe(taskId);
+
+    await waitFor(
+      () => engine.store.getTaskRun(taskId),
+      (t) => Boolean(t && t.steerHistory.some((s) => s.includes('steered-9000.txt'))),
+      { label: 'steer directive injected' }
+    );
+
+    const msgs = engine.store.listMessages('main');
+    const sideReplies = msgs.filter((m) => m.role === 'assistant' && m.content.includes('H₂O'));
+    expect(sideReplies).toHaveLength(1); // A answered once; B must NOT re-answer A's question
+    expect(engine.getActiveTask('main')?.id).toBe(taskId);
+    expect(engine.getActiveTask('main')?.status).toBe('running');
+
+    // Turn B's LLM context must read as A -> assistant(A reply) -> B (not A -> B unanswered).
+    const bReq = llm.parentRequests.find((req) => {
+      const us = req.messages.filter((m) => m.role === 'user');
+      return String(us[us.length - 1]?.content ?? '').includes('文件名改');
+    });
+    expect(bReq).toBeTruthy();
+    const convo = bReq!.messages.filter((m) => m.role !== 'system');
+    expect(convo.slice(-3).map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(String(convo[convo.length - 2].content)).toContain('H₂O');
+
+    gate.resolve();
+    expect(await engine.waitForIdle(10_000)).toBe(true);
+    expect(engine.store.getTaskRun(taskId)?.status).toBe('completed');
+    expect(sandbox.files.get('/home/user/workspace/steered-9000.txt')).toBe('STEERED_OK_9000');
+    expect(engine.store.getSession('main')?.runState).toBe('idle');
+  }, 20_000);
+
+  it('batched multi-tool calls in one parent response all execute (never break after first terminal tool) and keep tool_call invariant', async () => {
+    const sandbox = new FakeSandbox();
+    const gate = makeDeferred();
+    const started = makeDeferred();
+    sandbox.hooks.onExec = async (cmd) => {
+      if (cmd.includes('slow-task')) {
+        started.resolve();
+        await gate.promise;
+        return { exitCode: 0, stdout: 'done\n', stderr: '' };
+      }
+      return undefined;
+    };
+    const llm = routerLlm({
+      parent: (_req, turn) => {
+        if (turn === 1) {
+          return toolResult([{ name: 'dispatch_child_task', args: { goal: '慢速构建', ack: '开始构建。' } }]);
+        }
+        if (turn === 2) {
+          // Two utility tool calls in one batch -> must both execute and continue with complete tool outputs.
+          return toolResult(
+            [
+              { id: 'u1', name: 'save_memory', args: { content: '用户喜欢批处理测试记忆', category: 'preference' } },
+              { id: 'u2', name: 'search_memory', args: { query: '批处理' } }
+            ],
+            '',
+            'batch utility reasoning'
+          );
+        }
+        if (turn === 3) {
+          // Model emits BOTH side-question answer AND steer directive in one assistant response.
+          return toolResult(
+            [
+              { id: 't1', name: 'answer_side_question', args: { answer: '顺便回复：水的化学式是 H2O。' } },
+              { id: 't2', name: 'steer_active_child_task', args: { directive: '端口改成 6005', mode: 'inject', ack: '收到，端口改为 6005。' } }
+            ],
+            '',
+            'batch terminal reasoning'
+          );
+        }
+        return textResult('多余轮次不应发生');
+      },
+      child: (_req, turn) =>
+        turn === 1 ? toolResult([{ name: 'sandbox_bash', args: { command: 'slow-task' } }]) : textResult('构建完成')
+    });
+    const { engine } = createEngine(sandbox, llm, {}, { autoMemoryExtraction: false });
+    trackEngine(engine);
+
+    engine.postUserMessage('main', { content: '开始慢速构建' });
+    await started.promise;
+    const taskId = engine.getActiveTask('main')!.id;
+
+    engine.postUserMessage('main', { content: '顺便问下化学式，另外把端口改成 6005' });
+    await waitFor(
+      () => engine.store.getTaskRun(taskId),
+      (t) => Boolean(t && t.steerHistory.includes('端口改成 6005')),
+      { label: 'batched steer delivered' }
+    );
+
+    // Utility batch persisted memory AND second LLM call received tool outputs for BOTH u1 & u2 with reasoning_content.
+    expect(engine.store.listMemories().some((m) => m.content.includes('批处理测试记忆'))).toBe(true);
+    const thirdReq = llm.parentRequests[2];
+    const wire = toWireMessages(thirdReq.messages);
+    const assistantWire = wire.find((m) => Array.isArray(m.tool_calls)) as Record<string, unknown> | undefined;
+    expect(assistantWire).toBeTruthy();
+    expect(assistantWire!.reasoning_content).toBe('batch utility reasoning');
+    const toolIds = wire.filter((m) => m.role === 'tool').map((m) => m.tool_call_id);
+    expect(toolIds).toEqual(expect.arrayContaining(['u1', 'u2']));
+
+    // Both terminal calls in batch #2 executed: side answer delivered AND steer ack delivered.
+    const texts = engine.store.listMessages('main').filter((m) => m.role === 'assistant').map((m) => m.content);
+    expect(texts.some((t) => t.includes('顺便回复：水的化学式是 H2O'))).toBe(true);
+    expect(texts.some((t) => t.includes('端口改为 6005'))).toBe(true);
+    expect(engine.getActiveRun('main')?.steerQueue).toContain('端口改成 6005');
+
+    gate.resolve();
+    expect(await engine.waitForIdle(10_000)).toBe(true);
+    expect(engine.store.getTaskRun(taskId)?.status).toBe('completed');
+  }, 20_000);
+
   it('steer restart mode aborts old loop and starts a fresh run cleanly without stale finalizers clobbering state', async () => {
     const sandbox = new FakeSandbox();
     const gate = makeDeferred();

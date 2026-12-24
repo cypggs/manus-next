@@ -30,6 +30,20 @@ npm start
 
 Open `http://localhost:3900` — no account setup required.
 
+## Live End-to-End Verification
+
+`scripts/verify-e2e.mjs` runs a zero-mock acceptance matrix against a running instance (real DeepSeek models + real shared E2B sandbox):
+
+```bash
+# Against public production (default https://manus.cypggs.com)
+npm run verify:e2e -- --report ./e2e-report.json
+
+# Against a local deployment
+BASE_URL=http://127.0.0.1:3900 npm run verify:e2e
+```
+
+It covers public no-login health & static assets, cross-session sandbox consistency (`main` creates → `side` reads/modifies the same files with identical `sandboxId`), parent direct memory/chit-chat replies with zero child tasks, consecutive mid-run interruptions (side question + real-time parameter steer adopted in the final artifact), noVNC RFB handshake, ttyd `tty` WebSocket shell execution, workspace file/upload APIs, HTML artifact preview CSP, screenshot frames, Memory FTS5/pin CRUD, Goals, and Cron Automations validation. It never reads or prints local API keys.
+
 ## License
 
 [MIT](./LICENSE)

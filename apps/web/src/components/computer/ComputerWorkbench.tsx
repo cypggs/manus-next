@@ -49,23 +49,23 @@ export function ComputerWorkbench({ isResizing }: { isResizing: boolean }) {
   return (
     <section className="relative flex h-full min-w-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       {/* Header */}
-      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <SandboxStatusDot status={sandbox.status} />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
                 Manus&apos;s Computer
               </span>
-              <span className="hidden rounded bg-[var(--bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] xl:inline">
+              <span className="hidden shrink-0 rounded bg-[var(--bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] min-[1900px]:inline">
                 {shortSandboxId(sandbox.sandboxId)}
               </span>
             </div>
           </div>
         </div>
 
-        {/* 4-in-1 Segmented View Switcher */}
-        <div className="flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-0.5">
+        {/* 4-in-1 Segmented View Switcher — never shrink or wrap tab labels */}
+        <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-0.5">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const active = computerTab === tab.id;
@@ -74,14 +74,14 @@ export function ComputerWorkbench({ isResizing }: { isResizing: boolean }) {
                 key={tab.id}
                 type="button"
                 onClick={() => setComputerTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-[11.5px] font-medium transition ${
                   active
                     ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{tab.label}</span>
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden whitespace-nowrap sm:inline">{tab.label}</span>
               </button>
             );
           })}
