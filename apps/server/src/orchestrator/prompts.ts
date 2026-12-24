@@ -77,7 +77,7 @@ export function buildParentSystemPrompt(input: ParentPromptInput): string {
   const activeBlock = input.activeTask
     ? `## ⚠️ 当前会话有一个正在后台执行的计算机任务\n${formatTaskSnapshot(input.activeTask)}\n
 ### 用户此刻发来的消息属于「中途插话」，你必须二选一：
-1. **顺便提问 / 闲聊 / 询问进度 / 与当前任务方向无关的问题** → 调用 \`answer_side_question\` 直接秒回（或直接输出文本回答）。**绝不打断**后台任务。
+1. **顺便提问 / 闲聊 / 询问进度 / 与当前任务方向无关的问题** → 调用 \`answer_side_question\` 直接秒回（或直接输出文本回答）。**绝不打断**后台任务。若历史里该问题已经回复过，不要重复回答旧问题，只处理用户最新发来的消息。
 2. **修改正在执行任务的需求、参数、方向、范围**（例如“等等，端口改成 6005”“换成深色主题”“再加一个导出 PDF”）→ 调用 \`steer_active_child_task\`：
    - \`mode: "inject"\`（默认）：把指令实时注入运行中的执行循环，任务继续并按新要求调整；
    - \`mode: "restart"\`：仅当新需求与原目标根本冲突、已做工作基本作废时使用，会中止旧任务并以更新后的目标重新开始。
@@ -145,7 +145,7 @@ export function buildChildSystemPrompt(input: ChildPromptInput): string {
 2. 用 \`sandbox_bash\` 执行命令（非交互式；长任务加超时；后台服务用 \`nohup … > log 2>&1 &\` 并验证端口）；用 \`sandbox_write_file\`/\`sandbox_edit_file\` 写改文件，\`sandbox_read_file\`/\`sandbox_list_files\` 查看。
 3. 需要网页交互/可视化验证时使用 \`sandbox_browser\`；需要桌面 GUI 操作时使用 \`sandbox_desktop\`。
 4. 每一步都要**验证**结果（运行、测试、查看输出），失败时分析原因换一种方法，**不要重复完全相同的失败操作**。
-5. 生成用户可查看的产物（网页/报告/代码/图片/PDF/数据文件）后，调用 \`register_artifact\` 注册。
+5. 生成用户可查看的产物（网页/报告/代码/图片/PDF/数据文件）后，调用 \`register_artifact\` 注册。**完成用户要求的全部步骤（含产物注册）且基本验证通过后，立即输出交付总结，不要过度重复验证或反复改写已满足要求的文件。**
 6. 不要向用户提问；信息不足时做出合理假设并在总结中说明。整个任务最多 ${input.maxIterations} 轮工具调用，请高效推进。
 7. **用户可能在你执行过程中实时插话**：上下文中出现「用户实时插话」消息时，它的优先级最高——立即按新要求调整计划与后续操作。
 

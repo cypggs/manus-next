@@ -402,7 +402,13 @@ export async function runParentTurn(
       now: new Date()
     });
 
-    const recent = engine.store.listMessages(sessionId, engine.opts.parentHistoryLimit + 16);
+    // Build an unambiguous dialogue prefix for THIS user message:
+    // - Exclude user messages that arrived AFTER userMessage (they belong to later queued turns).
+    // - Include assistant/system replies produced by earlier serialized turns even if their DB
+    //   sequence number landed after userMessage (e.g. A and B arrive back-to-back; Turn A replies
+    //   to A after B is already persisted). Placing those replies right before userMessage keeps
+    //   the transcript in natural A -> reply(A) -> B order so the model never re-answers A on B's turn.
+    const recent = engine.store.listMessages(sessionId, engine.opts.parentHistoryLimit + 32);
     let idx = -1;
     for (let i = recent.length - 1; i >= 0; i--) {
       if (recent[i].id === userMessage.id) {
@@ -410,7 +416,11 @@ export async function runParentTurn(
         break;
       }
     }
-    const sliced = recent.slice(0, idx >= 0 ? idx + 1 : recent.length).slice(-engine.opts.parentHistoryLimit);
+    const ordered =
+      idx >= 0
+        ? [...recent.slice(0, idx), ...recent.slice(idx + 1).filter((m) => m.role !== 'user'), userMessage]
+        : recent.slice(-(engine.opts.parentHistoryLimit + 1));
+    const sliced = ordered.slice(-engine.opts.parentHistoryLimit);
     const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }, ...historyToLlmMessages(sliced)];
 
     // Freeze tool exposure for this turn: when a child is running we expose steering tools;
@@ -453,19 +463,22 @@ export async function runParentTurn(
         tool_calls: res.tool_calls
       });
 
+      // DeepSeek V4 may emit multiple tool calls in ONE assistant message (e.g. both
+      // answer_side_question for a queued side question and steer_active_child_task for a
+      // parameter change). Execute EVERY tool call in the batch and append matching `tool`
+      // responses for all of them — never `break` early and silently drop later directives.
       let terminalHandled = false;
       for (const call of res.tool_calls) {
         if (!canSpeak(engine, sessionId, opts)) return;
         if (PARENT_TERMINAL_TOOLS.has(call.function.name) || call.function.name === 'reply_directly') {
           const handled = await runTerminalTool(engine, sessionId, call, opts);
-          if (handled) {
-            terminalHandled = true;
-            break;
-          }
+          if (handled) terminalHandled = true;
           messages.push({
             role: 'tool',
             tool_call_id: call.id,
-            content: JSON.stringify({ ok: false, error: `Tool ${call.function.name} could not be handled.` })
+            content: handled
+              ? JSON.stringify({ ok: true, tool: call.function.name })
+              : JSON.stringify({ ok: false, error: `Tool ${call.function.name} could not be handled.` })
           });
           continue;
         }
