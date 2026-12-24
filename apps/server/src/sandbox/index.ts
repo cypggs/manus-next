@@ -21,16 +21,64 @@ export function createSandboxService(config: AppConfig): SandboxService {
 
     execCommand: (command, options = {}) => computer.use(async box => {
       const timeoutMs = options.timeoutMs ?? 60_000;
+      const signal = options.signal;
+      if (signal?.aborted) return { stdout: '', stderr: 'Command aborted', exitCode: 143 };
+
+      let proc: {
+        pid: number;
+        wait(): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+        disconnect(): Promise<void>;
+      } | undefined;
+      let abortRequested = false;
+      let killPromise: Promise<void> | undefined;
+
+      // Aborting the SDK stream only disconnects it and handle.kill() signals just the
+      // `timeout` wrapper PID. GNU `timeout` leads its own process group (PGID = handle.pid),
+      // so signal that negative PGID to reap bash and all descendant processes together.
+      // The kill RPC intentionally runs without `signal` so caller cancellation never aborts it.
+      const killGroup = (): Promise<void> => {
+        if (!proc) return Promise.resolve();
+        if (killPromise) return killPromise;
+        const pid = proc.pid;
+        killPromise = (async () => {
+          if (!Number.isInteger(pid) || pid <= 1) return;
+          await box.commands.run(
+            `kill -TERM -- -${pid} 2>/dev/null || true; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null || true`,
+            { timeoutMs: 5_000 }
+          ).catch(() => {});
+        })();
+        return killPromise;
+      };
+
+      const onAbort = () => {
+        abortRequested = true;
+        void killGroup();
+      };
+
       try {
+        signal?.addEventListener('abort', onAbort, { once: true });
         // The SDK deadline is a transport deadline. Stop the actual guest
         // process group first, allowing time to flush output and exit status.
-        const { stdout, stderr, exitCode } = await box.commands.run(command, {
+        proc = await box.commands.run(command, {
+          background: true,
           shell: ['/usr/bin/timeout', '--kill-after=1s', String(timeoutMs / 1000), '/bin/bash', '-c'],
           cwd: options.cwd ?? ROOT, timeoutMs: timeoutMs > 0 ? timeoutMs + 5_000 : 0,
           onStdout: options.onStdout, onStderr: options.onStderr
         });
+        // Abort may have fired during the start handshake before `proc` was assigned.
+        if (signal?.aborted) {
+          abortRequested = true;
+          void killGroup();
+        }
+        const { stdout, stderr, exitCode } = await proc.wait();
+        if (abortRequested) {
+          return { stdout, stderr: stderr || 'Command aborted', exitCode: exitCode || 143 };
+        }
         return { stdout, stderr, exitCode };
       } catch (error) {
+        if (abortRequested || signal?.aborted) {
+          return { stdout: '', stderr: 'Command aborted', exitCode: 143 };
+        }
         if (error instanceof CommandExitError) {
           const stderr = error.stderr || (error.exitCode === 124 ? 'Command timed out' : '');
           return { stdout: error.stdout, stderr, exitCode: error.exitCode };
@@ -40,6 +88,12 @@ export function createSandboxService(config: AppConfig): SandboxService {
         }
         throw error;
       } finally {
+        signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted || abortRequested) {
+          abortRequested = true;
+          await killGroup();
+        }
+        if (proc) await proc.disconnect().catch(() => {});
         await computer.snapshot(box);
       }
     }),

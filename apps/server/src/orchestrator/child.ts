@@ -329,7 +329,7 @@ export class ChildExecutor {
       /* surface errors through the actual tool call instead */
     }
     try {
-      await raceAbort(this.d.sandbox.execCommand(`mkdir -p ${shellQuote(this.d.cwd)}`, { timeoutMs: 20_000 }), this.signal);
+      await raceAbort(this.d.sandbox.execCommand(`mkdir -p ${shellQuote(this.d.cwd)}`, { timeoutMs: 20_000, signal: this.signal }), this.signal);
     } catch (err) {
       if (this.signal.aborted) throw err;
     }
@@ -361,6 +361,7 @@ export class ChildExecutor {
           sb.execCommand(command, {
             cwd,
             timeoutMs: timeoutSec * 1000,
+            signal: sig,
             onStdout: (c) => {
               live += c;
               flush();
@@ -399,7 +400,7 @@ export class ChildExecutor {
           r = await raceAbort(sb.writeFile(p, content), sig);
         } catch (err) {
           if (sig.aborted) throw err;
-          await raceAbort(sb.execCommand(`mkdir -p ${shellQuote(path.posix.dirname(p))}`, { timeoutMs: 20_000 }), sig);
+          await raceAbort(sb.execCommand(`mkdir -p ${shellQuote(path.posix.dirname(p))}`, { timeoutMs: 20_000, signal: sig }), sig);
           r = await raceAbort(sb.writeFile(p, content), sig);
         }
         return { ok: true, output: `Wrote ${r.sizeBytes || Buffer.byteLength(content)} bytes to ${p}`, targetRef: p };

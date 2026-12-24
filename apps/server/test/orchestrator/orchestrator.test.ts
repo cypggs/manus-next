@@ -556,6 +556,42 @@ describe('Invisible Parent + Child dual-model engine (scripted LLM unit tests)',
     expect(frames[0].status).toBe('failed');
     expect(engine.store.getSession('main')?.runState).toBe('idle');
     expect(engine.getActiveTask('main')).toBeNull();
+  });
+
+  it('passes the child run AbortSignal into sandbox.execCommand so Stop terminates guest processes', async () => {
+    const sandbox = new FakeSandbox();
+    let bashSignal: AbortSignal | undefined;
+    let bashStarted = false;
+    sandbox.hooks.onExec = (command, options) => {
+      if (command !== 'run-long-task') return undefined;
+      bashStarted = true;
+      bashSignal = options?.signal;
+      return new Promise((resolve, reject) => {
+        const finishAbort = () => {
+          options?.signal?.removeEventListener('abort', finishAbort);
+          resolve({ exitCode: 143, stdout: '', stderr: 'Command aborted' });
+        };
+        if (options?.signal?.aborted) return finishAbort();
+        options?.signal?.addEventListener('abort', finishAbort, { once: true });
+      });
+    };
+    const llm = routerLlm({
+      parent: () => toolResult([{ name: 'dispatch_child_task', args: { goal: '长命令', ack: '开始' } }]),
+      child: () => toolResult([{ name: 'sandbox_bash', args: { command: 'run-long-task' } }])
+    });
+    const { engine } = createEngine(sandbox, llm, {}, { autoMemoryExtraction: false });
+    trackEngine(engine);
+
+    engine.postUserMessage('main', { content: '执行长命令' });
+    await waitFor(() => bashStarted, (v) => v === true);
+    expect(bashSignal).toBeInstanceOf(AbortSignal);
+    expect(bashSignal?.aborted).toBe(false);
+
+    engine.stopSession('main');
+    expect(bashSignal?.aborted).toBe(true);
+    expect(await engine.waitForIdle(5_000)).toBe(true);
+    expect(engine.store.getSession('main')?.runState).toBe('idle');
+    expect(engine.store.listTaskRuns('main').map((t) => t.status)).toEqual(['cancelled']);
   }, 15_000);
 
   it('detects repeated identical tool-call loops and respects max iteration budget with final toolChoice:none summary', async () => {
