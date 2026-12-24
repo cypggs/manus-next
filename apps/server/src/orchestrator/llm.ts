@@ -139,7 +139,8 @@ export class DeepSeekClient implements LlmClient {
       const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
       let emitted = false;
       try {
-        const res = await this.fetchImpl(`${this.opts.baseUrl}/chat/completions`, {
+        const baseUrl = this.opts.baseUrl.replace(/\/+$/, '');
+        const res = await this.fetchImpl(`${baseUrl}/chat/completions`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',

@@ -105,6 +105,7 @@ export class OrchestratorEngine {
   private readonly active = new Map<string, ActiveRun>();
   private readonly parentChains = new Map<string, Promise<void>>();
   private readonly parentAborts = new Map<string, Set<AbortController>>();
+  private readonly stopEpochs = new Map<string, number>();
   private readonly background = new Set<Promise<unknown>>();
   private readonly scheduler: AutomationScheduler;
   private closed = false;
@@ -204,6 +205,7 @@ export class OrchestratorEngine {
   deleteSession(id: string): void {
     if (!this.store.getSession(id)) throw new SessionNotFoundError(id);
     if (id === MAIN_SESSION_ID) throw new ValidationError("The main session cannot be deleted (use ?clear=1 to clear its history)");
+    this.bumpStopEpoch(id);
     this.abortParent(id);
     this.cancelActive(id, 'deleted', { announce: false });
     this.store.deleteSession(id);
@@ -211,6 +213,7 @@ export class OrchestratorEngine {
 
   clearSession(id: string): SessionSummary {
     if (!this.store.getSession(id)) throw new SessionNotFoundError(id);
+    this.bumpStopEpoch(id);
     this.abortParent(id);
     this.cancelActive(id, 'stop', { announce: false });
     this.store.clearSessionHistory(id);
@@ -244,13 +247,19 @@ export class OrchestratorEngine {
       });
     const userMessage = this.addMessage({ sessionId, role: 'user', channel: 'user', content, attachments })!;
     const activeTaskId = this.getActiveTask(sessionId)?.id ?? null;
+    const epoch = this.stopEpochs.get(sessionId) ?? 0;
 
     // Serialize parent turns per session (each user message is handled in order),
-    // while the child keeps running fully in parallel.
+    // while the child keeps running fully in parallel. Messages superseded by a Stop
+    // (or session clear/delete) before their turn starts are dropped so cancelled
+    // intents never resurrect a child task after Stop.
     const prev = this.parentChains.get(sessionId) ?? Promise.resolve();
     const next = prev
       .catch(() => {})
-      .then(() => this.runParent(sessionId, userMessage, Boolean(input.proMode)));
+      .then(() => {
+        if (this.closed || !this.isStopEpochCurrent(sessionId, epoch)) return;
+        return this.runParent(sessionId, userMessage, Boolean(input.proMode), epoch);
+      });
     const chained = next.finally(() => {
       if (this.parentChains.get(sessionId) === chained) this.parentChains.delete(sessionId);
     });
@@ -259,14 +268,26 @@ export class OrchestratorEngine {
     return { userMessage, accepted: true, activeTaskId };
   }
 
-  private async runParent(sessionId: string, userMessage: ChatMessage, proMode: boolean): Promise<void> {
+  isStopEpochCurrent(sessionId: string, epoch?: number): boolean {
+    return epoch === undefined || (this.stopEpochs.get(sessionId) ?? 0) === epoch;
+  }
+
+  private bumpStopEpoch(sessionId: string): void {
+    this.stopEpochs.set(sessionId, (this.stopEpochs.get(sessionId) ?? 0) + 1);
+  }
+
+  private async runParent(sessionId: string, userMessage: ChatMessage, proMode: boolean, epoch?: number): Promise<void> {
     if (this.closed || !this.store.getSession(sessionId)) return;
     const controller = new AbortController();
     let set = this.parentAborts.get(sessionId);
     if (!set) this.parentAborts.set(sessionId, (set = new Set()));
     set.add(controller);
+    if (this.closed || !this.isStopEpochCurrent(sessionId, epoch) || !this.store.getSession(sessionId)) {
+      set.delete(controller);
+      return;
+    }
     try {
-      await runParentTurn(this, sessionId, userMessage, { proMode, signal: controller.signal });
+      await runParentTurn(this, sessionId, userMessage, { proMode, signal: controller.signal, epoch });
     } finally {
       set.delete(controller);
     }
@@ -469,7 +490,7 @@ export class OrchestratorEngine {
   steerActiveTask(sessionId: string, directive: string, mode: 'inject' | 'restart'): TaskRunRecord | null {
     const run = this.active.get(sessionId);
     const d = directive.trim();
-    if (!run || run.finalized || !d) return null;
+    if (!run || run.finalized || run.task.status !== 'running' || !d) return null;
     if (mode === 'restart') {
       run.task.steerHistory.push(d);
       const steers = [...run.task.steerHistory];
@@ -504,6 +525,7 @@ export class OrchestratorEngine {
         a.status = 'failed';
         a.outputPreview = `${a.outputPreview ?? ''}\n[已中止]`.trim();
         a.completedAt = nowIso();
+        if (!this.closed) this.broadcast({ type: 'action.updated', action: { ...a } });
       }
     }
     this.finalizeRun(run, { status: 'cancelled', summary: '', iterations: 0, abortReason: reason, error: reason === 'stop' ? 'Stopped by user' : `Task ${reason}` });
@@ -524,6 +546,7 @@ export class OrchestratorEngine {
 
   stopSession(sessionId: string): { ok: true; cancelledTaskId: string | null } {
     if (!this.store.getSession(sessionId)) throw new SessionNotFoundError(sessionId);
+    this.bumpStopEpoch(sessionId);
     this.abortParent(sessionId);
     const t = this.cancelActive(sessionId, 'stop');
     this.setRunState(sessionId, 'idle', null);
@@ -631,7 +654,15 @@ export class OrchestratorEngine {
     while (Date.now() < deadline) {
       const pending = [...this.background, ...[...this.active.values()].map((r) => r.done)];
       if (!pending.length) return true;
-      await Promise.race([Promise.allSettled(pending), new Promise((r) => setTimeout(r, Math.max(10, deadline - Date.now())))]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise((r) => {
+          timer = setTimeout(r, Math.max(10, deadline - Date.now()));
+          timer.unref?.();
+        })
+      ]);
+      if (timer) clearTimeout(timer);
     }
     return this.background.size === 0 && this.active.size === 0;
   }
@@ -641,7 +672,15 @@ export class OrchestratorEngine {
     this.scheduler.stopAll();
     for (const sid of [...this.parentAborts.keys()]) this.abortParent(sid);
     for (const sid of [...this.active.keys()]) this.cancelActive(sid, 'shutdown', { announce: false });
-    await Promise.race([Promise.allSettled([...this.background]), new Promise((r) => setTimeout(r, 1500))]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled([...this.background]),
+      new Promise((r) => {
+        timer = setTimeout(r, 1500);
+        timer.unref?.();
+      })
+    ]);
+    if (timer) clearTimeout(timer);
     this.closed = true;
     this.hub.close();
     this.store.close();

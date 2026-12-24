@@ -66,16 +66,22 @@ export class SkillsRegistry {
     if (this.cache && Date.now() - this.cache.at < this.ttlMs) {
       scanned = this.cache.skills;
     } else if (this.sandbox.getInfo().status === 'ready') {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const script = `for d in ${SANDBOX_SKILLS_DIR}/*/; do [ -d "$d" ] || continue; s=$(basename "$d"); printf '${MARK}%s\\n' "$s"; head -c 2000 "$d/SKILL.md" 2>/dev/null; printf '\\n'; done`;
         const r = await Promise.race([
           this.sandbox.execCommand(script, { timeoutMs: 8000 }),
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('skills scan timeout')), 9000))
+          new Promise<never>((_, rej) => {
+            timer = setTimeout(() => rej(new Error('skills scan timeout')), 9000);
+            timer.unref?.();
+          })
         ]);
         scanned = r.exitCode === 0 ? parseSkillScan(r.stdout) : [];
         this.cache = { at: Date.now(), skills: scanned };
       } catch {
         scanned = [];
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
     const bySlug = new Map<string, SkillSummary>();
