@@ -176,8 +176,12 @@ export class OrchestratorStore {
   private seq = 0;
 
   constructor(dbPath: string) {
-    if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     this.db = new Database(dbPath);
+    if (dbPath !== ':memory:') {
+      // Conversation history and personal memories must not be group/world readable.
+      try { fs.chmodSync(dbPath, 0o600); } catch { /* Non-fatal on filesystems without POSIX modes. */ }
+    }
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = NORMAL');
     this.db.pragma('foreign_keys = ON');

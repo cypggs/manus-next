@@ -55,7 +55,8 @@ export function loadConfig(): AppConfig {
   }
 
   const dataDir = path.resolve(get('DATA_DIR', path.resolve(process.cwd(), 'data')));
-  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(dataDir, 0o700); } catch { /* Non-fatal on filesystems without POSIX modes. */ }
 
   const candidateWebDist = [
     path.resolve(process.cwd(), '../web/dist'),
