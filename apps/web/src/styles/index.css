@@ -1,0 +1,302 @@
+@import "tailwindcss";
+
+/* ============================================================================
+ * Manus Next — Editorial Craft Design Tokens (Warm Obsidian / Warm Alabaster)
+ * Zero neon-gradient clichés. Crisp hairlines, tactile elevation, studio inks.
+ * ============================================================================ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #111110;
+  --bg-sidebar: #161614;
+  --bg-surface: #1b1a18;
+  --bg-elevated: #23221f;
+  --bg-recessed: #131311;
+  --bg-hover: rgba(255, 250, 240, 0.055);
+  --bg-active: rgba(255, 250, 240, 0.095);
+
+  --border-subtle: rgba(255, 250, 240, 0.08);
+  --border-default: rgba(255, 250, 240, 0.13);
+  --border-strong: rgba(255, 250, 240, 0.22);
+
+  --ink-primary: #f4f1ea;
+  --ink-secondary: #a8a399;
+  --ink-muted: #706c64;
+
+  --cta-bg: #f4f1ea;
+  --cta-ink: #141311;
+  --cta-bg-hover: #ffffff;
+
+  --accent-brand: #d97757;
+  --accent-brand-soft: rgba(217, 119, 87, 0.14);
+  --accent-live: #34d399;
+  --accent-live-soft: rgba(52, 211, 153, 0.13);
+  --accent-steer: #e5a93c;
+  --accent-steer-soft: rgba(229, 169, 60, 0.14);
+  --accent-danger: #f87171;
+  --accent-danger-soft: rgba(248, 113, 113, 0.13);
+  --accent-info: #78a9ff;
+  --accent-info-soft: rgba(120, 169, 255, 0.13);
+
+  --bubble-user-bg: #252420;
+  --bubble-user-border: rgba(255, 250, 240, 0.1);
+  --code-bg: #141311;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.22);
+  --shadow-popover: 0 16px 48px rgba(0, 0, 0, 0.52);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f8f6f1;
+  --bg-sidebar: #f1eee7;
+  --bg-surface: #ffffff;
+  --bg-elevated: #faf9f6;
+  --bg-recessed: #ece8df;
+  --bg-hover: rgba(24, 22, 18, 0.045);
+  --bg-active: rgba(24, 22, 18, 0.085);
+
+  --border-subtle: rgba(24, 22, 18, 0.085);
+  --border-default: rgba(24, 22, 18, 0.14);
+  --border-strong: rgba(24, 22, 18, 0.24);
+
+  --ink-primary: #191816;
+  --ink-secondary: #5e5a52;
+  --ink-muted: #8c877d;
+
+  --cta-bg: #191816;
+  --cta-ink: #faf9f6;
+  --cta-bg-hover: #2d2b27;
+
+  --accent-brand: #c45d3b;
+  --accent-brand-soft: rgba(196, 93, 59, 0.11);
+  --accent-live: #059669;
+  --accent-live-soft: rgba(5, 150, 105, 0.11);
+  --accent-steer: #b45309;
+  --accent-steer-soft: rgba(180, 83, 9, 0.11);
+  --accent-danger: #dc2626;
+  --accent-danger-soft: rgba(220, 38, 38, 0.1);
+  --accent-info: #2563eb;
+  --accent-info-soft: rgba(37, 99, 235, 0.1);
+
+  --bubble-user-bg: #edeae2;
+  --bubble-user-border: rgba(24, 22, 18, 0.09);
+  --code-bg: #f3f0e9;
+  --shadow-card: 0 1px 2px rgba(24, 22, 18, 0.05), 0 8px 24px rgba(24, 22, 18, 0.06);
+  --shadow-popover: 0 16px 48px rgba(24, 22, 18, 0.14);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+      'Microsoft YaHei', system-ui, sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, SFMono-Regular, Menlo, Monaco,
+      Consolas, monospace;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+/* Custom ultra-clean scrollbars */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-default) transparent;
+}
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 9999px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+/* Editorial Markdown Prose */
+.editorial-prose {
+  font-size: 0.9375rem;
+  line-height: 1.72;
+  color: var(--ink-primary);
+  word-break: break-word;
+}
+.editorial-prose > *:first-child {
+  margin-top: 0;
+}
+.editorial-prose > *:last-child {
+  margin-bottom: 0;
+}
+.editorial-prose p {
+  margin: 0.65em 0;
+}
+.editorial-prose h1,
+.editorial-prose h2,
+.editorial-prose h3,
+.editorial-prose h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+  margin-top: 1.25em;
+  margin-bottom: 0.5em;
+  line-height: 1.35;
+}
+.editorial-prose h1 {
+  font-size: 1.25rem;
+}
+.editorial-prose h2 {
+  font-size: 1.1rem;
+}
+.editorial-prose h3 {
+  font-size: 1rem;
+}
+.editorial-prose ul,
+.editorial-prose ol {
+  margin: 0.6em 0;
+  padding-left: 1.4em;
+}
+.editorial-prose ul {
+  list-style-type: disc;
+}
+.editorial-prose ol {
+  list-style-type: decimal;
+}
+.editorial-prose li {
+  margin: 0.25em 0;
+}
+.editorial-prose blockquote {
+  margin: 0.8em 0;
+  padding: 0.35em 0.95em;
+  border-left: 2.5px solid var(--accent-brand);
+  background: var(--bg-hover);
+  border-radius: 0 8px 8px 0;
+  color: var(--ink-secondary);
+}
+.editorial-prose hr {
+  margin: 1.1em 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.editorial-prose a {
+  color: var(--accent-brand);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.editorial-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85em 0;
+  font-size: 0.85rem;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+.editorial-prose th,
+.editorial-prose td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+}
+.editorial-prose th {
+  background: var(--bg-hover);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.editorial-prose :not(pre) > code {
+  font-size: 0.84em;
+  padding: 0.14em 0.42em;
+  border-radius: 5px;
+  background: var(--bg-active);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+/* Signature Manus Scrubber Range Input */
+.scrubber-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.scrubber-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border-default);
+}
+.scrubber-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: var(--cta-bg);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  margin-top: -5px;
+  transition: transform 0.12s ease;
+}
+.scrubber-range::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+.scrubber-range::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border-default);
+}
+.scrubber-range::-moz-range-thumb {
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: var(--cta-bg);
+  border: 2px solid var(--bg-surface);
+}
+
+/* Subtle checkerboard for transparent image preview */
+.checkerboard-bg {
+  background-image:
+    linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--bg-hover) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--bg-hover) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--bg-hover) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.animate-pulse-ring {
+  animation: pulse-ring 2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
