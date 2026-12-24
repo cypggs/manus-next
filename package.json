@@ -1,0 +1,26 @@
+{
+  "name": "manus-next",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-Source AI Personal Agent Platform — Manus.im Computer Execution + Muse.ai Shared Persistent Sandbox, Main/Side-Chats & Invisible Parent-Child Dual-Model Channel",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @manus-next/shared && npm run build -w @manus-next/server && npm run build -w @manus-next/web",
+    "build:shared": "npm run build -w @manus-next/shared",
+    "build:server": "npm run build -w @manus-next/shared && npm run build -w @manus-next/server",
+    "build:web": "npm run build -w @manus-next/shared && npm run build -w @manus-next/web",
+    "dev:server": "npm run dev -w @manus-next/server",
+    "dev:web": "npm run dev -w @manus-next/web",
+    "start": "npm run start -w @manus-next/server",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

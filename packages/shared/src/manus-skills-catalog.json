@@ -1,0 +1,42 @@
+[
+  {
+    "slug": "data-analysis",
+    "name": "Data Analysis & Visualization",
+    "category": "local",
+    "description": "Analyze CSV/JSON/Parquet datasets with pandas, NumPy, SciPy, DuckDB, Plotly, and Matplotlib inside the shared sandbox.",
+    "sandboxPath": "/home/user/skills/data-analysis",
+    "triggers": ["csv", "excel", "chart", "data analysis", "数据分析", "可视化"]
+  },
+  {
+    "slug": "web-browser-research",
+    "name": "Shared Visual Browser Research",
+    "category": "local",
+    "description": "Navigate websites, extract DOM/ARIA snapshots, fill forms, and capture live visual frames on the shared Chromium CDP instance.",
+    "sandboxPath": "/home/user/skills/deep-research",
+    "triggers": ["browse", "website", "research", "网页", "搜索", "调研"]
+  },
+  {
+    "slug": "document-and-slides",
+    "name": "Documents, PDFs, Diagrams & Slides",
+    "category": "local",
+    "description": "Generate PDFs, Office docs, PPTX slides, Typst typesets, and Mermaid/D2/Graphviz/PlantUML diagrams using built-in manus-* utilities.",
+    "sandboxPath": "/home/user/skills/slides-and-docs",
+    "triggers": ["pdf", "ppt", "slides", "diagram", "文档", "报告", "流程图"]
+  },
+  {
+    "slug": "fullstack-web-app",
+    "name": "Full-Stack Web & Interactive Artifact Builder",
+    "category": "local",
+    "description": "Scaffold, test, and preview interactive HTML/React/Node/Python apps inside /home/user/workspace with instant Artifact preview.",
+    "sandboxPath": "/home/user/skills/webdev",
+    "triggers": ["build app", "html", "dashboard", "game", "网站", "应用", "工具"]
+  },
+  {
+    "slug": "media-and-image-processing",
+    "name": "Media, Audio/Video & Image Processing",
+    "category": "local",
+    "description": "Process images, record X11 desktop workflows, and transcode audio/video with Pillow, ImageMagick, and FFmpeg 7.",
+    "sandboxPath": "/home/user/skills/image-processing",
+    "triggers": ["image", "video", "ffmpeg", "图片", "视频", "裁剪"]
+  }
+]
