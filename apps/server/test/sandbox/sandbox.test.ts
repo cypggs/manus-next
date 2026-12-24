@@ -12,13 +12,27 @@ import { mime, workspacePath } from '../../src/sandbox/files.js';
 import { listen } from './http.js';
 
 function fakeSandbox() {
-  const run = vi.fn(async (_command: string, opts?: { envs?: Record<string, string> }) => {
+  let nextPid = 4100;
+  const startHandle = vi.fn(async (_command: string, _opts?: Record<string, unknown>) => {
+    const pid = nextPid++;
+    return {
+      pid,
+      wait: vi.fn(async () => ({ exitCode: 0, stdout: 'ok', stderr: '' })),
+      disconnect: vi.fn(async () => {})
+    };
+  });
+  const fileRun = vi.fn(async (_command: string, opts?: { envs?: Record<string, string> }) => {
     const request = opts?.envs?.FILE_REQUEST;
     const op = request ? JSON.parse(request)[0] : '';
     return { exitCode: 0, stdout: op === 'scan' || op === 'list' ? '[]' : '{}', stderr: '' };
   });
+  const run = vi.fn(async (command: string, opts?: { envs?: Record<string, string>; background?: boolean } & Record<string, unknown>) => {
+    if (opts?.background === true) return startHandle(command, opts);
+    return fileRun(command, opts);
+  });
   return {
     sandboxId: randomUUID(), trafficAccessToken: randomUUID(),
+    startHandle, fileRun,
     commands: { run },
     files: {
       write: vi.fn(), remove: vi.fn(async () => {}), read: vi.fn(async () => Buffer.from('test'))
@@ -116,9 +130,9 @@ it('coalesces restart requests arriving during a health check without losing the
 it('rejects remote paths outside the mirror and retries on the next snapshot', async () => {
   await service.ensureReady();
   const result = { exitCode: 0, stderr: '', stdout: '' };
-  box.commands.run.mockResolvedValueOnce(result).mockResolvedValueOnce({
+  box.fileRun.mockResolvedValueOnce({
     ...result, stdout: JSON.stringify([['../sandbox-state.json', '1:4']])
-  });
+  }).mockResolvedValueOnce({ ...result, stdout: '[]' });
   await service.execCommand('true');
   expect(service.getInfo().error).toContain('backup incomplete');
   expect(box.files.read).not.toHaveBeenCalled();
@@ -143,16 +157,94 @@ it('retains a state during bootstrap failure, redacts SDK errors and releases th
 it('captures unsuccessful shell output and only copies changes during successive snapshots', async () => {
   await service.ensureReady();
   const scan = { exitCode: 0, stderr: '', stdout: JSON.stringify([['result.txt','1:4']]) };
-  box.commands.run
-    .mockRejectedValueOnce(new CommandExitError({ stdout: 'out', stderr: 'err', exitCode: 9 }))
+  box.startHandle
+    .mockImplementationOnce(async () => ({
+      pid: 4201,
+      wait: vi.fn(async () => { throw new CommandExitError({ stdout: 'out', stderr: 'err', exitCode: 9 }); }),
+      disconnect: vi.fn(async () => {})
+    }))
+    .mockImplementationOnce(async () => ({
+      pid: 4202,
+      wait: vi.fn(async () => ({ ...scan, stdout: 'second' })),
+      disconnect: vi.fn(async () => {})
+    }));
+  box.fileRun
     .mockResolvedValueOnce(scan)
     .mockResolvedValueOnce({ ...scan, stdout: '{}' })
-    .mockResolvedValueOnce({ ...scan, stdout: 'second' })
     .mockResolvedValueOnce(scan);
   expect(await service.execCommand('false')).toEqual({ stdout: 'out', stderr: 'err', exitCode: 9 });
   expect((await service.execCommand('true')).stdout).toBe('second');
   expect(box.files.read).toHaveBeenCalledTimes(1);
   expect(await readFile(path.join(config.dataDir, 'workspace-mirror/result.txt'), 'utf8')).toBe('test');
+});
+
+it('kills the guest command process group on abort without passing the aborted signal to the kill RPC', async () => {
+  await service.ensureReady();
+  const waitDeferred = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
+  const disconnect = vi.fn(async () => {});
+  box.startHandle.mockImplementationOnce(async () => ({
+    pid: 4321,
+    wait: vi.fn(() => waitDeferred.promise),
+    disconnect
+  }));
+
+  const controller = new AbortController();
+  const pending = service.execCommand('sleep 300', { signal: controller.signal, timeoutMs: 300_000 });
+  await vi.waitFor(() => expect(box.startHandle).toHaveBeenCalledTimes(1));
+
+  controller.abort(new Error('user stop'));
+  // Simulate the guest process group exiting after the TERM/KILL signal.
+  await vi.waitFor(() => {
+    const killCall = box.fileRun.mock.calls.find(([cmd]) => String(cmd).includes('kill -KILL -- -4321'));
+    expect(killCall).toBeDefined();
+    expect(killCall?.[0]).toContain('kill -TERM -- -4321');
+    expect(killCall?.[1]).toEqual({ timeoutMs: 5_000 });
+    waitDeferred.resolve({ exitCode: 143, stdout: '', stderr: 'Terminated' });
+  });
+
+  const result = await pending;
+  expect(result.exitCode).toBe(143);
+  expect(disconnect).toHaveBeenCalled();
+  expect(service.getInfo().status).toBe('ready');
+});
+
+it('kills the process group even when abort fires during the start handshake', async () => {
+  await service.ensureReady();
+  const startDeferred = Promise.withResolvers<Awaited<ReturnType<typeof box.startHandle>>>();
+  const disconnect = vi.fn(async () => {});
+  box.startHandle.mockImplementationOnce(() => startDeferred.promise);
+
+  const controller = new AbortController();
+  const pending = service.execCommand('sleep 120', { signal: controller.signal, timeoutMs: 120_000 });
+  await vi.waitFor(() => expect(box.startHandle).toHaveBeenCalledTimes(1));
+  controller.abort(new Error('stop during handshake'));
+
+  startDeferred.resolve({
+    pid: 4322,
+    wait: vi.fn(async () => ({ exitCode: 143, stdout: '', stderr: '' })),
+    disconnect
+  });
+
+  const result = await pending;
+  expect(result.exitCode).toBe(143);
+  const killCmds = box.fileRun.mock.calls
+    .map(([cmd]) => String(cmd))
+    .filter(cmd => cmd.includes('kill -'));
+  expect(killCmds).toHaveLength(1);
+  expect(killCmds[0]).toContain('-4322');
+  expect(disconnect).toHaveBeenCalled();
+});
+
+it('never spawns a guest command when the abort signal is already aborted', async () => {
+  await service.ensureReady();
+  box.startHandle.mockClear();
+  box.fileRun.mockClear();
+  const controller = new AbortController();
+  controller.abort();
+  const result = await service.execCommand('touch should-not-exist', { signal: controller.signal });
+  expect(result.exitCode).toBe(143);
+  expect(box.startHandle).not.toHaveBeenCalled();
+  expect(box.fileRun.mock.calls.some(([cmd]) => String(cmd).includes('kill -'))).toBe(false);
 });
 
 it('normalizes workspace paths and reports safe MIME types', () => {

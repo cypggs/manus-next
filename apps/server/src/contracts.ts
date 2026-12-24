@@ -11,6 +11,8 @@ import type { AppConfig } from './config.js';
 export interface SandboxExecOptions {
   cwd?: string;
   timeoutMs?: number;
+  /** Cancelling this signal terminates the guest command's whole process group. */
+  signal?: AbortSignal;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 }

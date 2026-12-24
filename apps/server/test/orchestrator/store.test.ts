@@ -29,6 +29,24 @@ afterEach(() => {
   for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
+describe('database privacy permissions', () => {
+  it('creates parent directories as 0700 and chmods an existing database to 0600', () => {
+    const dir = fs.mkdtempSync(path.join('/tmp', 'manus-next-perm-test-'));
+    tmpDirs.push(dir);
+    const dbPath = path.join(dir, 'private', 'manus-next.db');
+    const s1 = new OrchestratorStore(dbPath);
+    s1.close();
+    expect(fs.statSync(path.dirname(dbPath)).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(dbPath).mode & 0o777).toBe(0o600);
+
+    // Simulate a pre-existing permissive DB from an older install.
+    fs.chmodSync(dbPath, 0o644);
+    const s2 = new OrchestratorStore(dbPath);
+    openStores.push(s2);
+    expect(fs.statSync(dbPath).mode & 0o777).toBe(0o600);
+  });
+});
+
 describe('OrchestratorStore — SQLite persistence & sessions', () => {
   it('auto-initializes pinned main session idempotently and supports side-chat lifecycle', () => {
     const { store, dbPath } = makeDb();
