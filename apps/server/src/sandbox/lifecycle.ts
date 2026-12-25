@@ -27,7 +27,10 @@ export class Computer {
   private backupError: string | null = null;
   private stopped = false;
   private started = 0;
+  // Keep renewal attempts separate from the deadline. E2B may cap an
+  // otherwise successful extension at the lifetime limit of the current run.
   private renewed = 0;
+  private deadline = 0;
   private timer?: NodeJS.Timeout;
   private active = 0;
   private activity = 0;
@@ -131,13 +134,15 @@ export class Computer {
     }
     const connectedAt = Date.now();
     this.renewed = connectedAt;
+    this.deadline = connectedAt + timeoutMs;
     // Connecting to a running instance can preserve its previous deadline.
     // Don't budget a fresh hour on a service restart or a lost connection.
     if (!created && !state?.paused) {
       const { endAt } = await box.getInfo();
-      this.renewed = endAt.getTime() - timeoutMs;
+      this.deadline = endAt.getTime();
+      this.renewed = this.deadline - timeoutMs;
       if (endAt.getTime() - Date.now() <= this.leaseReserve()) {
-        await box.setTimeout(timeoutMs);
+        this.deadline = await this.extendLease(box);
         this.renewed = Date.now();
       }
     }
@@ -151,7 +156,6 @@ export class Computer {
   }
 
   private async ready(restart: boolean) {
-    const { sandboxTimeoutMs } = this.config;
     try {
       const box = this.box;
       if (!box || restart || !await box.isRunning({ requestTimeoutMs: 8_000 }).catch(() => false)) {
@@ -161,7 +165,7 @@ export class Computer {
       this.update({
         status: 'ready', sandboxId: this.box!.sandboxId, error: this.backupError,
         desktopReady: true, terminalReady: true, browserCdpReady: true,
-        expiresAt: new Date(this.renewed + sandboxTimeoutMs).toISOString()
+        expiresAt: new Date(this.deadline).toISOString()
       });
       return this.getInfo();
     } catch (error) {
@@ -231,13 +235,19 @@ export class Computer {
     this.timer.unref();
   }
 
+  private async extendLease(box: Sandbox) {
+    await box.setTimeout(this.config.sandboxTimeoutMs);
+    return (await box.getInfo()).endAt.getTime();
+  }
+
   private renew(box: Sandbox) {
     if (this.renewing || this.stopped || this.box !== box) return;
     const ttl = this.config.sandboxTimeoutMs;
-    this.renewing = box.setTimeout(ttl).then(() => {
+    this.renewing = this.extendLease(box).then(deadline => {
       if (this.box !== box) return;
       this.renewed = Date.now();
-      this.update({ expiresAt: new Date(this.renewed + ttl).toISOString() });
+      this.deadline = deadline;
+      this.update({ expiresAt: new Date(deadline).toISOString() });
     }).catch(() => {
       if (this.box === box) this.update({ error: 'Computer lease extension failed' });
     }).finally(() => {
@@ -282,7 +292,8 @@ export class Computer {
   }
 
   async observe<T>(action: (box: Sandbox) => Promise<T>): Promise<T> {
-    if (!this.box || this.stopped || this.info.status !== 'ready' || this.pausing || this.syncing) {
+    if (!this.box || this.stopped || this.info.status !== 'ready' || this.pausing || this.syncing ||
+        Date.now() >= this.deadline) {
       throw new PublicError(503, 'Computer unavailable');
     }
     return action(this.box).catch(error => { throw publicError(error); });
@@ -302,7 +313,9 @@ export class Computer {
   }
 
   async use<T>(action: (box: Sandbox) => Promise<T>): Promise<T> {
-    if (!this.box || this.pending || this.pausing || this.stopped) await this.ensure();
+    if (!this.box || this.pending || this.pausing || this.stopped || Date.now() >= this.deadline) {
+      await this.ensure();
+    }
     const box = this.box!;
     this.active++;
     this.touch();
