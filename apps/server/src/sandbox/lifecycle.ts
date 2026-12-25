@@ -118,13 +118,24 @@ export class Computer {
       if (created) await box.kill().catch(() => {});
       throw error;
     }
-    this.renewed = Date.now();
+    const connectedAt = Date.now();
+    this.renewed = connectedAt;
+    // Connecting to a running instance can preserve its previous deadline.
+    // Don't budget a fresh hour on a service restart or a lost connection.
+    if (!created && !state?.paused) {
+      const { endAt } = await box.getInfo();
+      this.renewed = endAt.getTime() - timeoutMs;
+      if (endAt.getTime() - Date.now() <= this.leaseReserve()) {
+        await box.setTimeout(timeoutMs);
+        this.renewed = Date.now();
+      }
+    }
     await bootstrap(box, restart);
     if (restoring) {
       await this.mirror.restore(box);
       await savePrivate(this.stateFile, JSON.stringify(current));
     }
-    if (this.info.sandboxId !== box.sandboxId || !this.started) this.started = this.renewed;
+    if (this.info.sandboxId !== box.sandboxId || !this.started) this.started = connectedAt;
     this.box = box;
   }
 
@@ -176,6 +187,10 @@ export class Computer {
     this.info.lastActiveAt = new Date().toISOString();
   }
 
+  private leaseReserve() {
+    return Math.min(this.config.sandboxTimeoutMs * 0.9, this.config.sandboxIdleTimeoutMs + 30_000);
+  }
+
   private schedule() {
     clearTimeout(this.timer);
     const box = this.box;
@@ -194,7 +209,7 @@ export class Computer {
     if (this.pending) return;
     // A recently finished operation may have used up most of the lease.
     // Top it up once, leaving time for the final mirror and pause RPC.
-    if (remaining < Math.min(ttl * 0.9, idle + 30_000)) this.renew(box);
+    if (remaining < this.leaseReserve()) this.renew(box);
     const epoch = this.activity;
     this.timer = setTimeout(() => {
       const sync = this.pauseIfIdle(box, epoch).finally(() => {

@@ -56,6 +56,7 @@ function fakeSandbox() {
     files: {
       write: vi.fn(), remove: vi.fn(async () => {}), read: vi.fn(async () => Buffer.from('test'))
     },
+    getInfo: vi.fn(async () => ({ endAt: new Date(Date.now() + 3_600_000) })),
     getHost: vi.fn((port: number) => port + '.computer.invalid'),
     pause: vi.fn(async () => true),
     setTimeout: vi.fn(async () => {}), isRunning: vi.fn(async () => true)
@@ -115,6 +116,27 @@ it('coalesces startup, broadcasts copies, persists a private state and reuses it
   expect((await service.ensureReady()).sandboxId).toBe(box.sandboxId);
   expect(Sandbox.create).toHaveBeenCalledTimes(1);
   expect(Sandbox.connect).toHaveBeenCalledTimes(1);
+});
+
+it('uses the remote deadline after reconnect and tops up a short lease once', async () => {
+  vi.useFakeTimers();
+  await service.ensureReady();
+  await service.shutdown();
+  const deadline = new Date(Date.now() + 700_000);
+  box.getInfo.mockResolvedValueOnce({ endAt: deadline });
+  service = createSandboxService(config);
+  expect((await service.ensureReady()).expiresAt).toBe(deadline.toISOString());
+  expect(box.setTimeout).not.toHaveBeenCalled();
+  await service.shutdown();
+
+  service = createSandboxService(config);
+  box.getInfo.mockResolvedValueOnce({ endAt: new Date(Date.now() + 120_000) });
+  await service.ensureReady();
+  expect(box.setTimeout).toHaveBeenCalledWith(config.sandboxTimeoutMs);
+  await vi.advanceTimersByTimeAsync(600_000);
+  await vi.waitFor(() => expect(service.getInfo().status).toBe('paused'));
+  expect(box.setTimeout).toHaveBeenCalledTimes(1);
+  expect(Sandbox.create).toHaveBeenCalledTimes(1);
 });
 
 it('retains the instance on transient errors and restores a mirror after confirmed expiry', async () => {
