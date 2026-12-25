@@ -183,6 +183,24 @@ it('uses the remote deadline after reconnect and tops up a short lease once', as
   expect(Sandbox.create).toHaveBeenCalledTimes(1);
 });
 
+it('honors a capped extension and checks the expired handle before the next file action', async () => {
+  vi.useFakeTimers();
+  await service.ensureReady();
+  await service.shutdown();
+  service = createSandboxService(config);
+  const endAt = new Date(Date.now() + 90_000);
+  box.getInfo.mockResolvedValueOnce({ endAt }).mockResolvedValueOnce({ endAt });
+  expect((await service.ensureReady()).expiresAt).toBe(endAt.toISOString());
+  await vi.advanceTimersByTimeAsync(91_000);
+  expect(box.setTimeout).toHaveBeenCalledTimes(1);
+  await expect(service.execCommand('scan', { passive: true })).rejects.toMatchObject({ status: 503 });
+  expect(Sandbox.connect).toHaveBeenCalledTimes(1);
+  box.isRunning.mockResolvedValueOnce(false);
+  await service.listFiles();
+  expect(Sandbox.connect).toHaveBeenCalledTimes(2);
+  expect(Sandbox.create).toHaveBeenCalledTimes(1);
+});
+
 it('retains the instance on transient errors and restores a mirror after confirmed expiry', async () => {
   await service.writeFile('dir/artifact.md', 'hello');
   box.isRunning.mockResolvedValue(false);
@@ -269,6 +287,7 @@ it('protects long commands, renews only in use and starts idle time at completio
   const command = service.execCommand('sleep 2000', { timeoutMs: 3_000_000 });
   await vi.advanceTimersByTimeAsync(2_000_000);
   expect(box.setTimeout).toHaveBeenCalledWith(3_600_000);
+  expect(box.getInfo).toHaveBeenCalledTimes(1);
   expect(box.pause).not.toHaveBeenCalled();
   exit.resolve({ exitCode: 0, stdout: '', stderr: '' });
   await command;
