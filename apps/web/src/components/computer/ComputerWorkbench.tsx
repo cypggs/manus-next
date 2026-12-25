@@ -37,14 +37,26 @@ export function ComputerWorkbench({ isResizing }: { isResizing: boolean }) {
     setComputerFullscreen
   } = useWorkspace();
 
-  /* Keep desktop & terminal iframes alive once mounted so tab switches never drop live WS sessions */
+  // Preserve live sockets across tab switches. Once disconnected, only reopen
+  // the selected view in a visible page, never every previously visited tab.
   const [mountedDesktop, setMountedDesktop] = useState(false);
   const [mountedTerminal, setMountedTerminal] = useState(false);
 
   useEffect(() => {
-    if (computerTab === 'desktop') setMountedDesktop(true);
-    if (computerTab === 'terminal') setMountedTerminal(true);
-  }, [computerTab]);
+    if (sandbox.status !== 'ready') {
+      setMountedDesktop(false);
+      setMountedTerminal(false);
+      return;
+    }
+    const mountSelected = () => {
+      if (document.hidden) return;
+      if (computerTab === 'desktop') setMountedDesktop(true);
+      if (computerTab === 'terminal') setMountedTerminal(true);
+    };
+    mountSelected();
+    document.addEventListener('visibilitychange', mountSelected);
+    return () => document.removeEventListener('visibilitychange', mountSelected);
+  }, [computerTab, sandbox.status]);
 
   return (
     <section className="relative flex h-full min-w-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -121,13 +133,13 @@ export function ComputerWorkbench({ isResizing }: { isResizing: boolean }) {
           <LiveScreenScrubber />
         </div>
 
-        {mountedDesktop && (
+        {(mountedDesktop || (computerTab === 'desktop' && sandbox.status !== 'ready')) && (
           <div className={computerTab === 'desktop' ? 'h-full' : 'hidden h-full'}>
             <InteractiveDesktopView />
           </div>
         )}
 
-        {mountedTerminal && (
+        {(mountedTerminal || (computerTab === 'terminal' && sandbox.status !== 'ready')) && (
           <div className={computerTab === 'terminal' ? 'h-full' : 'hidden h-full'}>
             <LiveTerminalView />
           </div>
