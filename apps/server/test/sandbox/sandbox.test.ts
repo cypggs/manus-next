@@ -77,6 +77,7 @@ beforeEach(async () => {
   } as AppConfig;
   box = fakeSandbox();
   vi.spyOn(Sandbox, 'create').mockResolvedValue(asSandbox(box));
+  vi.spyOn(Sandbox, 'pause').mockResolvedValue(true);
   vi.spyOn(Sandbox, 'connect').mockResolvedValue(asSandbox(box));
   service = createSandboxService(config);
 });
@@ -116,6 +117,49 @@ it('coalesces startup, broadcasts copies, persists a private state and reuses it
   expect((await service.ensureReady()).sandboxId).toBe(box.sandboxId);
   expect(Sandbox.create).toHaveBeenCalledTimes(1);
   expect(Sandbox.connect).toHaveBeenCalledTimes(1);
+});
+
+it('pauses a still-running saved guest after cold idle without opening it', async () => {
+  vi.useFakeTimers();
+  await service.ensureReady();
+  await service.shutdown();
+  service = createSandboxService(config);
+  const state = path.join(config.dataDir, 'sandbox-state.json');
+  await vi.advanceTimersByTimeAsync(599_999);
+  expect(Sandbox.pause).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(Sandbox.pause).toHaveBeenCalledWith(box.sandboxId, { apiKey: config.e2bApiKey });
+  await service.shutdown();
+  expect(JSON.parse(await readFile(state, 'utf8')).paused).toBe(true);
+  service = createSandboxService(config);
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(Sandbox.pause).toHaveBeenCalledTimes(1);
+  expect(Sandbox.connect).not.toHaveBeenCalled();
+  expect(box.setTimeout).not.toHaveBeenCalled();
+});
+
+it('cancels cold idle on activity and serializes a wake behind an in-flight cold pause', async () => {
+  vi.useFakeTimers();
+  await service.ensureReady();
+  await service.shutdown();
+  service = createSandboxService(config);
+  await vi.advanceTimersByTimeAsync(450_000);
+  await service.ensureReady();
+  await vi.advanceTimersByTimeAsync(150_000);
+  expect(Sandbox.pause).not.toHaveBeenCalled();
+  await service.shutdown();
+  service = createSandboxService(config);
+  const pause = Promise.withResolvers<boolean>();
+  vi.mocked(Sandbox.pause).mockImplementationOnce(() => pause.promise);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(Sandbox.pause).toHaveBeenCalledTimes(1);
+  const wake = service.ensureReady();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(Sandbox.connect).toHaveBeenCalledTimes(1);
+  pause.resolve(true);
+  expect(await wake).toMatchObject({ status: 'ready', sandboxId: box.sandboxId });
+  expect(Sandbox.connect).toHaveBeenCalledTimes(2);
+  expect(Sandbox.create).toHaveBeenCalledTimes(1);
 });
 
 it('uses the remote deadline after reconnect and tops up a short lease once', async () => {
@@ -177,6 +221,7 @@ it('pauses at ten minutes, broadcasts, persists and resumes the same instance af
   await vi.advanceTimersByTimeAsync(7_200_000);
   expect(box.setTimeout).not.toHaveBeenCalled();
   expect(box.pause).toHaveBeenCalledTimes(1);
+  expect(Sandbox.pause).not.toHaveBeenCalled();
   expect(Sandbox.connect).not.toHaveBeenCalled();
   box.trafficAccessToken = randomUUID();
   vi.mocked(Sandbox.connect).mockRejectedValueOnce(new GuestUnresponsiveError('unresponsive'));

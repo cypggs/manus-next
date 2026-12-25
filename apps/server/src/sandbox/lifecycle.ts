@@ -50,7 +50,18 @@ export class Computer {
     // older saved instance may have auto-paused while this process was down.
     try {
       const state = this.readState();
-      if (state) Object.assign(this.info, { sandboxId: state.sandboxId, status: 'paused', expiresAt: null });
+      if (state) {
+        Object.assign(this.info, { sandboxId: state.sandboxId, status: 'paused', expiresAt: null });
+        // Shutdown mirrors the workspace, but a running guest can outlive the
+        // server. Bound that orphaned lease without ever connecting on boot.
+        if (!state.paused && config.e2bApiKey) {
+          this.timer = setTimeout(() => {
+            if (this.stopped || this.activity) return;
+            this.pause(state, () => Sandbox.pause(state.sandboxId, { apiKey: config.e2bApiKey }));
+          }, config.sandboxIdleTimeoutMs);
+          this.timer.unref();
+        }
+      }
     } catch {
       this.update({ status: 'error', error: 'Cannot read computer state' });
     }
@@ -245,13 +256,16 @@ export class Computer {
     // Activity can proceed during the mirror. Only the actual pause and state
     // commit are exclusive with ensure(), which waits for this promise.
     if (this.stopped || this.active || this.pending || this.box !== box || this.activity !== epoch) return;
+    await this.pause({ sandboxId: box.sandboxId, trafficAccessToken: box.trafficAccessToken! }, () => box.pause());
+  }
+
+  private pause(state: z.infer<typeof stateSchema>, request: () => Promise<boolean>) {
     this.pausing = Promise.resolve().then(async () => {
-      await box.pause();
+      // Both SDK pause methods are idempotent and do not resume an already paused guest.
+      await request();
       this.box = undefined;
       this.started = 0;
-      await savePrivate(this.stateFile, JSON.stringify({
-        sandboxId: box.sandboxId, trafficAccessToken: box.trafficAccessToken, paused: true
-      }));
+      await savePrivate(this.stateFile, JSON.stringify({ ...state, paused: true }));
       this.update({
         status: 'paused', desktopReady: false, terminalReady: false,
         browserCdpReady: false, expiresAt: null
@@ -264,7 +278,7 @@ export class Computer {
         terminalReady: false, browserCdpReady: false, expiresAt: null
       });
     }).finally(() => { this.pausing = undefined; });
-    await this.pausing;
+    return this.pausing;
   }
 
   async observe<T>(action: (box: Sandbox) => Promise<T>): Promise<T> {
@@ -315,6 +329,7 @@ export class Computer {
     clearTimeout(this.timer);
     await this.pending?.catch(() => {});
     await this.syncing;
+    await this.pausing;
     await this.renewing;
     if (this.box) await this.snapshot(this.box);
     this.listeners.clear();
