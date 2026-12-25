@@ -17,6 +17,7 @@ export interface AppConfig {
   e2bTemplateId: string;
   e2bTemplateName: string;
   sandboxTimeoutMs: number;
+  sandboxIdleTimeoutMs: number;
 }
 
 function parseDotEnvFile(filePath: string): Record<string, string> {
@@ -64,6 +65,7 @@ export function loadConfig(): AppConfig {
   ];
   const webDistDir = candidateWebDist.find((p) => fs.existsSync(p)) ?? candidateWebDist[0];
 
+  const idle = Number(get('SANDBOX_IDLE_TIMEOUT_MS'));
   return {
     host: get('HOST', '127.0.0.1'),
     port: Number(get('PORT', '3900')) || 3900,
@@ -78,6 +80,7 @@ export function loadConfig(): AppConfig {
     e2bApiKey,
     e2bTemplateId: get('E2B_TEMPLATE_ID', '1m877plubp9cscbsejcd'),
     e2bTemplateName: get('E2B_TEMPLATE_NAME', 'manus-lab-desktop-037237'),
-    sandboxTimeoutMs: Number(get('SANDBOX_TIMEOUT_MS', '3600000')) || 3600000
+    sandboxTimeoutMs: Number(get('SANDBOX_TIMEOUT_MS', '3600000')) || 3600000,
+    sandboxIdleTimeoutMs: Number.isSafeInteger(idle) && idle > 0 && idle <= 2_147_483_647 ? idle : 600_000
   };
 }

@@ -122,7 +122,7 @@ function messagesAfter(all: ChatMessage[], anchorId: string): ChatMessage[] {
 }
 
 describe.runIf(LIVE_ENABLED)('LIVE DeepSeek API — dual-model channel, steering, memory & reasoning_content', () => {
-  it('1) 主会话 + 旁聊创建与父通道普通对话秒回（不唤醒沙箱、不派发子任务）', async () => {
+  it('1) 主会话 + 旁聊创建与父通道普通对话秒回（并行唤醒沙箱、不派发子任务）', async () => {
     const h = await makeLiveHarness({ dataDir: `/tmp/manus-next-live-${Date.now()}-qa` });
     const base = h.server.baseUrl;
 
@@ -165,8 +165,8 @@ describe.runIf(LIVE_ENABLED)('LIVE DeepSeek API — dual-model channel, steering
       const detail = (await apiJson<{ tasks: TaskRunRecord[]; session: { runState: string } }>(base, 'GET', `/api/sessions/${sideId}`)).data;
       expect(detail.tasks).toHaveLength(0); // no child dispatched
       expect(detail.session.runState).toBe('idle');
-      expect(h.sandbox.execLog).toHaveLength(0); // sandbox untouched!
-      expect(h.sandbox.ensureReadyCalls).toBe(0);
+      expect(h.sandbox.execLog).toHaveLength(0); // No tools needed for the reply.
+      expect(h.sandbox.ensureReadyCalls).toBe(1);
 
       // SSE side stream observed the message and finished
       await waitFor(() => probe.events.filter((e) => e.type === 'message.created').length, (n) => n >= 2, { timeoutMs: 3000 });

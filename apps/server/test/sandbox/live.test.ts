@@ -5,6 +5,8 @@ import path from 'node:path';
 import { Sandbox } from 'e2b';
 import WebSocket from 'ws';
 import { it, expect } from 'vitest';
+import { setTimeout as delay } from 'node:timers/promises';
+import { startServer } from '../../src/index.js';
 import { loadConfig } from '../../src/config.js';
 import { createSandboxService } from '../../src/sandbox/index.js';
 import { ROOT } from '../../src/sandbox/common.js';
@@ -156,3 +158,70 @@ it.runIf(process.env.RUN_E2B_LIVE === '1')('private desktop, tty, tools, reconne
     }
   }
 }, 360_000);
+
+// RUN_E2B_LIVE=1 npm run test -w @manus-next/server -- test/sandbox/live.test.ts -t 'idle pause'
+it.runIf(process.env.RUN_E2B_LIVE === '1')('idle pause and main-chat wake preserve a live Chromium session', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'manus-idle-'));
+  const config = { ...loadConfig(), dataDir, host: '127.0.0.1', port: 0, sandboxIdleTimeoutMs: 15_000 };
+  const app = await startServer(config);
+  const { sandbox } = app;
+  const address = app.server.address();
+  if (!address || typeof address === 'string') throw new Error('missing port');
+  const base = 'http://127.0.0.1:' + address.port;
+  const times = new Map<string, number>();
+  sandbox.onStatusChange(info => {
+    times.set(info.status, Date.now());
+    console.log(new Date().toISOString(), info.status);
+  });
+  const waitFor = async (status: string) => {
+    const end = Date.now() + 60_000;
+    while (Date.now() < end && sandbox.getInfo().status !== status) await delay(100);
+    expect(sandbox.getInfo().status).toBe(status);
+  };
+  const browser = async () => {
+    const result = await sandbox.execCommand('curl -fsS http://127.0.0.1:9222/json/version');
+    expect(result.exitCode).toBe(0);
+    const url = JSON.parse(result.stdout).webSocketDebuggerUrl;
+    expect(Boolean(url)).toBe(true);
+    return url;
+  };
+  try {
+    const { sandboxId } = await sandbox.ensureReady();
+    const remote = () => Sandbox.getInfo(sandboxId!, { apiKey: config.e2bApiKey });
+    expect((await remote()).lifecycle?.onTimeout).toBe('pause');
+    const original = await browser();
+    await sandbox.writeFile('idle.txt', 'resume me');
+    const idleStart = Date.parse(sandbox.getInfo().lastActiveAt!);
+    await waitFor('paused');
+    expect(times.get('paused')! - idleStart).toBeGreaterThanOrEqual(15_000);
+    expect((await remote()).state).toBe('paused');
+    expect(await readFile(path.join(dataDir, 'workspace-mirror/idle.txt'), 'utf8')).toBe('resume me');
+    const start = Date.now();
+    const response = await fetch(base + '/api/sessions/main/messages', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '你好，请只回复数字 7，不用执行任务。' })
+    });
+    expect((await response.json()).accepted).toBe(true);
+    const acceptedMs = Date.now() - start;
+    await waitFor('ready');
+    expect(sandbox.getInfo().sandboxId === sandboxId).toBe(true);
+    expect((await remote()).state).toBe('running');
+    console.log({
+      idleMs: times.get('paused')! - idleStart, acceptedMs,
+      reconnectMs: times.get('reconnecting')! - start, readyMs: times.get('ready')! - start
+    });
+    expect((await sandbox.readFile('idle.txt')).content).toBe('resume me');
+    expect(await browser() === original).toBe(true);
+    await handshake(base, false);
+    await handshake(base, true);
+    expect(await app.orchestrator.engine.waitForIdle(30_000)).toBe(true);
+    expect(app.orchestrator.engine.store.listTaskRuns('main')).toHaveLength(0);
+    expect(app.orchestrator.engine.store.listMessages('main').some(m =>
+      m.channel === 'parent_coordinator' && m.content.includes('7'))).toBe(true);
+  } finally {
+    await app.shutdown();
+    const saved = await readFile(path.join(dataDir, 'sandbox-state.json'), 'utf8').catch(() => null);
+    if (saved) await Sandbox.kill(JSON.parse(saved).sandboxId, { apiKey: config.e2bApiKey });
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 180_000);

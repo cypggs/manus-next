@@ -42,6 +42,7 @@ export function makeTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     e2bTemplateId: '1m877plubp9cscbsejcd',
     e2bTemplateName: 'manus-lab-desktop-037237',
     sandboxTimeoutMs: 3_600_000,
+    sandboxIdleTimeoutMs: 600_000,
     ...overrides
   };
 }

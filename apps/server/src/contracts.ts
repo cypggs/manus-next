@@ -9,6 +9,8 @@ import type {
 import type { AppConfig } from './config.js';
 
 export interface SandboxExecOptions {
+  /** Read-only catalog scan. Never boot, reconnect, snapshot or extend the idle window. */
+  passive?: boolean;
   cwd?: string;
   timeoutMs?: number;
   /** Cancelling this signal terminates the guest command's whole process group. */

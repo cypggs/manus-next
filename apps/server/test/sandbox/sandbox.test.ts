@@ -2,14 +2,33 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { CommandExitError, Sandbox, SandboxNotFoundError } from 'e2b';
+import { CommandExitError, GuestUnresponsiveError, Sandbox, SandboxNotFoundError } from 'e2b';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import WebSocket from 'ws';
+import { once } from 'node:events';
+import WebSocket, { WebSocketServer } from 'ws';
+import { startServer } from '../../src/index.js';
+import { DeepSeekClient } from '../../src/orchestrator/llm.js';
+import { makeTestConfig, textResult } from '../orchestrator/helpers.js';
+import { DEFAULT_MANUS_SKILLS } from '@manus-next/shared';
 import type { AppConfig } from '../../src/config.js';
 import { createSandboxService } from '../../src/sandbox/index.js';
 import { ROOT } from '../../src/sandbox/common.js';
 import { mime, workspacePath } from '../../src/sandbox/files.js';
 import { listen } from './http.js';
+
+// Route the proxy's outbound socket to an in-process echo server.
+const remote = vi.hoisted(() => ({ url: '' }));
+vi.mock('ws', async importOriginal => {
+  const ws = await importOriginal<typeof import('ws')>();
+  return {
+    ...ws,
+    WebSocket: class extends ws.WebSocket {
+      constructor(url: string, protocols: string[], options: WebSocket.ClientOptions) {
+        super(url.startsWith('wss://') ? remote.url : url, protocols, options);
+      }
+    }
+  };
+});
 
 function fakeSandbox() {
   let nextPid = 4100;
@@ -38,6 +57,7 @@ function fakeSandbox() {
       write: vi.fn(), remove: vi.fn(async () => {}), read: vi.fn(async () => Buffer.from('test'))
     },
     getHost: vi.fn((port: number) => port + '.computer.invalid'),
+    pause: vi.fn(async () => true),
     setTimeout: vi.fn(async () => {}), isRunning: vi.fn(async () => true)
   };
 }
@@ -52,7 +72,7 @@ beforeEach(async () => {
   config = {
     dataDir: await mkdtemp(path.join(tmpdir(), 'computer-test-')),
     e2bApiKey: randomUUID(), deepseekApiKey: randomUUID(), e2bTemplateId: 'template',
-    e2bTemplateName: 'test', sandboxTimeoutMs: 60_000, publicOrigin: 'https://workbench.invalid'
+    e2bTemplateName: 'test', sandboxTimeoutMs: 3_600_000, sandboxIdleTimeoutMs: 600_000, publicOrigin: 'https://workbench.invalid'
   } as AppConfig;
   box = fakeSandbox();
   vi.spyOn(Sandbox, 'create').mockResolvedValue(asSandbox(box));
@@ -82,13 +102,16 @@ it('coalesces startup, broadcasts copies, persists a private state and reuses it
   expect(states).toEqual(['booting', 'ready']);
   expect(service.getInfo().status).toBe('ready');
   expect(Sandbox.create).toHaveBeenCalledWith('template', {
-    apiKey: config.e2bApiKey, network: { allowPublicTraffic: false }, secure: true, timeoutMs: 60_000
+    apiKey: config.e2bApiKey, network: { allowPublicTraffic: false }, secure: true, timeoutMs: 3_600_000,
+    lifecycle: { onTimeout: 'pause' }
   });
   const file = path.join(config.dataDir, 'sandbox-state.json');
   expect((await stat(file)).mode & 0o777).toBe(0o600);
   expect(JSON.parse(await readFile(file, 'utf8')).trafficAccessToken).toBe(box.trafficAccessToken);
   await service.shutdown();
   service = createSandboxService(config);
+  expect(service.getInfo()).toMatchObject({ status: 'paused', sandboxId: box.sandboxId });
+  expect(Sandbox.connect).not.toHaveBeenCalled();
   expect((await service.ensureReady()).sandboxId).toBe(box.sandboxId);
   expect(Sandbox.create).toHaveBeenCalledTimes(1);
   expect(Sandbox.connect).toHaveBeenCalledTimes(1);
@@ -109,15 +132,162 @@ it('retains the instance on transient errors and restores a mirror after confirm
   expect(Sandbox.create).toHaveBeenCalledTimes(2);
 });
 
-it('renews before expiry, checks for lost instances and stops timers at shutdown', async () => {
+it('pauses at ten minutes, broadcasts, persists and resumes the same instance after restart', async () => {
+  vi.useFakeTimers();
+  const states: string[] = [];
+  service.onStatusChange(info => states.push(info.status));
+  await service.ensureReady();
+  await vi.advanceTimersByTimeAsync(599_999);
+  expect(box.pause).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await vi.waitFor(() => expect(service.getInfo().status).toBe('paused'));
+  expect(states).toEqual(['booting', 'ready', 'paused']);
+  expect(service.getInfo()).toMatchObject({
+    desktopReady: false, terminalReady: false, browserCdpReady: false, expiresAt: null
+  });
+  const file = path.join(config.dataDir, 'sandbox-state.json');
+  expect((await stat(file)).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+    sandboxId: box.sandboxId, trafficAccessToken: box.trafficAccessToken, paused: true
+  });
+  await service.shutdown();
+  service = createSandboxService(config);
+  await vi.advanceTimersByTimeAsync(7_200_000);
+  expect(box.setTimeout).not.toHaveBeenCalled();
+  expect(box.pause).toHaveBeenCalledTimes(1);
+  expect(Sandbox.connect).not.toHaveBeenCalled();
+  box.trafficAccessToken = randomUUID();
+  vi.mocked(Sandbox.connect).mockRejectedValueOnce(new GuestUnresponsiveError('unresponsive'));
+  await service.ensureReady();
+  expect(Sandbox.connect).toHaveBeenLastCalledWith(box.sandboxId, expect.objectContaining({ onResume: 'reboot' }));
+  expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+    paused: false, sandboxId: box.sandboxId, trafficAccessToken: box.trafficAccessToken
+  });
+  expect(Sandbox.create).toHaveBeenCalledTimes(1);
+});
+
+it('cancels a pause during the mirror, then queues concurrent wakes behind a committed pause', async () => {
   vi.useFakeTimers();
   await service.ensureReady();
-  await vi.advanceTimersByTimeAsync(40_001);
-  expect(box.setTimeout).toHaveBeenCalledWith(60_000);
+  const scan = Promise.withResolvers<Awaited<ReturnType<typeof box.fileRun>>>();
+  box.fileRun.mockImplementationOnce(() => scan.promise);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(box.fileRun).toHaveBeenCalledTimes(2);
+  await service.ensureReady();
+  scan.resolve({ exitCode: 0, stdout: '[]', stderr: '' });
+  await vi.advanceTimersByTimeAsync(599_999);
+  expect(box.pause).not.toHaveBeenCalled();
+  const pause = Promise.withResolvers<boolean>();
+  box.pause.mockImplementationOnce(() => pause.promise);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(box.pause).toHaveBeenCalledTimes(1);
+  const wake = service.ensureReady();
+  const files = service.listFiles();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(Sandbox.connect).not.toHaveBeenCalled();
+  pause.resolve(true);
+  expect(await wake).toMatchObject({ status: 'ready', sandboxId: box.sandboxId });
+  await files;
+  expect(Sandbox.connect).toHaveBeenCalledTimes(1);
+  expect(Sandbox.create).toHaveBeenCalledTimes(1);
+});
+
+it('protects long commands, renews only in use and starts idle time at completion', async () => {
+  vi.useFakeTimers();
+  await service.ensureReady();
+  const exit = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
+  box.startHandle.mockResolvedValueOnce({
+    pid: 4400, wait: vi.fn(() => exit.promise), disconnect: vi.fn(async () => {})
+  });
+  const command = service.execCommand('sleep 2000', { timeoutMs: 3_000_000 });
+  await vi.advanceTimersByTimeAsync(2_000_000);
+  expect(box.setTimeout).toHaveBeenCalledWith(3_600_000);
+  expect(box.pause).not.toHaveBeenCalled();
+  exit.resolve({ exitCode: 0, stdout: '', stderr: '' });
+  await command;
+  await vi.advanceTimersByTimeAsync(599_999);
+  expect(box.pause).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(box.pause).toHaveBeenCalledTimes(1);
   await service.shutdown();
-  await vi.advanceTimersByTimeAsync(120_000);
+  await vi.advanceTimersByTimeAsync(3_600_000);
   expect(box.setTimeout).toHaveBeenCalledTimes(1);
   await expect(service.ensureReady()).rejects.toMatchObject({ status: 503 });
+});
+
+it.each(['desktop/websockify', 'terminal/ws'])('keeps %s active until disconnect', async endpoint => {
+  const echo = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(echo, 'listening');
+  const address = echo.address();
+  if (!address || typeof address === 'string') throw new Error('missing port');
+  remote.url = 'ws://127.0.0.1:' + address.port;
+  echo.on('connection', ws => ws.on('message', data => ws.send(data)));
+  server = await listen(service);
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const client = new WebSocket(server.base.replace('http:', 'ws:') + '/api/computer/' + endpoint,
+    [endpoint.startsWith('terminal') ? 'tty' : 'binary']);
+  try {
+    await once(client, 'open');
+    const before = service.getInfo().lastActiveAt;
+    await vi.advanceTimersByTimeAsync(1_900_000);
+    expect(box.setTimeout).toHaveBeenCalledTimes(1);
+    expect(box.pause).not.toHaveBeenCalled();
+    client.send('input');
+    await once(client, 'message');
+    expect(service.getInfo().lastActiveAt).not.toBe(before);
+    const disconnected = once([...echo.clients][0], 'close');
+    client.close();
+    await disconnected;
+    await vi.advanceTimersByTimeAsync(599_999);
+    expect(box.pause).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(box.pause).toHaveBeenCalledTimes(1);
+  } finally {
+    client.terminate();
+    echo.close();
+  }
+});
+
+it('keeps health, status and skills passive before, during and after a live catalog scan', async () => {
+  const app = await startServer(makeTestConfig({ ...config, port: 0 }));
+  const address = app.server.address();
+  if (!address || typeof address === 'string') throw new Error('missing port');
+  const base = 'http://127.0.0.1:' + address.port;
+  const observe = async () => {
+    for (const route of ['health', 'sandbox/status', 'sessions', 'memories', 'goals', 'automations', 'artifacts']) {
+      expect((await fetch(base + '/api/' + route)).status).toBe(200);
+    }
+    return (await (await fetch(base + '/api/skills')).json()).skills;
+  };
+  try {
+    expect(await observe()).toEqual(DEFAULT_MANUS_SKILLS);
+    expect(Sandbox.create).not.toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const ready = await app.sandbox.ensureReady();
+    await vi.advanceTimersByTimeAsync(590_000);
+    box.fileRun.mockResolvedValueOnce({ stdout: '@@MANUS_NEXT_SKILL@@extra-skill\nBody', stderr: '', exitCode: 0 });
+    expect(await observe()).toHaveLength(DEFAULT_MANUS_SKILLS.length + 1);
+    expect(app.sandbox.getInfo().lastActiveAt).toBe(ready.lastActiveAt);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(app.sandbox.getInfo().status).toBe('paused'));
+    expect(await observe()).toEqual(DEFAULT_MANUS_SKILLS);
+    expect(box.setTimeout).not.toHaveBeenCalled();
+    expect(Sandbox.connect).not.toHaveBeenCalled();
+
+    vi.spyOn(DeepSeekClient.prototype, 'complete').mockResolvedValue(textResult('你好'));
+    const post = await fetch(base + '/api/sessions/main/messages', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: '你好' })
+    });
+    expect((await post.json()).accepted).toBe(true);
+    await vi.waitFor(() => expect(app.sandbox.getInfo().status).toBe('ready'));
+    expect(app.sandbox.getInfo().sandboxId).toBe(ready.sandboxId);
+    expect(Sandbox.connect).toHaveBeenCalledTimes(1);
+    expect(Sandbox.create).toHaveBeenCalledTimes(1);
+    expect(app.orchestrator.engine.store.listTaskRuns('main')).toHaveLength(0);
+  } finally {
+    await app.shutdown();
+  }
 });
 
 it('coalesces restart requests arriving during a health check without losing the restart', async () => {

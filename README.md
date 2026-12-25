@@ -30,6 +30,12 @@ npm start
 
 Open `http://localhost:3900` — no account setup required.
 
+## Shared computer sleep
+
+After 10 minutes without activity (`SANDBOX_IDLE_TIMEOUT_MS=600000`), the server syncs the workspace mirror and pauses the E2B computer with its memory and disk intact. A message in any session, an automation or an explicit computer action resumes the saved instance. Parent replies can stream while it wakes. Open desktop and terminal WebSockets and running commands keep the computer active until they finish.
+
+Keep the E2B lease (`SANDBOX_TIMEOUT_MS`, default one hour) longer than the idle window to allow time for the final backup. New instances also pause on E2B lease expiry. Existing instances retain their creation policy. Startup and status requests never reconnect on their own.
+
 ## Live End-to-End Verification
 
 `scripts/verify-e2e.mjs` runs a zero-mock acceptance matrix against a running instance (real DeepSeek models + real shared E2B sandbox):

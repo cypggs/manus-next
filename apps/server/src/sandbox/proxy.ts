@@ -140,10 +140,13 @@ export function createProxy(computer: Computer, config: AppConfig) {
         if (offered) req.headers['sec-websocket-protocol'] = endpoint.protocol;
         server.handleUpgrade(req, socket, head, client => {
           relay(upstream, client, data => containsSecret(data, config, box));
+          client.on('message', () => computer.touch());
           relay(client, upstream);
           socket.resume();
         });
       });
+      // Keep the activity open through the handshake and the entire WS session.
+      await new Promise<void>(resolve => upstream.once('close', () => resolve()));
     }).catch(() => socket.destroy());
     return true;
   }

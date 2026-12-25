@@ -245,6 +245,8 @@ export class OrchestratorEngine {
           downloadUrl: `/api/sandbox/files/content?path=${encodeURIComponent(sandboxPath)}&raw=1`
         };
       });
+    // Warm the shared computer in parallel, even for a parent-only reply.
+    void this.sandbox.ensureReady().catch(() => {});
     const userMessage = this.addMessage({ sessionId, role: 'user', channel: 'user', content, attachments })!;
     const activeTaskId = this.getActiveTask(sessionId)?.id ?? null;
     const epoch = this.stopEpochs.get(sessionId) ?? 0;
@@ -618,6 +620,7 @@ export class OrchestratorEngine {
     if (this.closed) return { ok: false, outcome: 'shutdown', taskId: null };
     const a = this.store.getAutomation(id);
     if (!a) return { ok: false, outcome: 'not found', taskId: null };
+    void this.sandbox.ensureReady().catch(() => {});
     const sessionId = this.store.getSession(a.targetSessionId) ? a.targetSessionId : MAIN_SESSION_ID;
     const now = nowIso();
     this.addMessage({

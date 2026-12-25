@@ -45,17 +45,21 @@ process.stdout.write(result);
 BUNDLE
 fi
 test -s desktop.html
+healthy() {
+  curl -fsS --max-time 2 http://127.0.0.1:6080/desktop.html >/dev/null &&
+  curl -fsS --max-time 2 http://127.0.0.1:7681/ >/dev/null &&
+  curl -fsS --max-time 2 http://127.0.0.1:9222/json/version >/dev/null &&
+  (echo > /dev/tcp/127.0.0.1/5900)
+}
 if [ "$RESTART" = yes ]; then
   lab-services restart browser vnc desktop terminal
 else
+  healthy && exit 0
   lab-services start vnc desktop terminal || true
   curl -fsS --max-time 2 http://127.0.0.1:9222/json/version >/dev/null || lab-services start browser || true
 fi
 for attempt in {1..20}; do
-  if curl -fsS --max-time 2 http://127.0.0.1:6080/desktop.html >/dev/null &&
-     curl -fsS --max-time 2 http://127.0.0.1:7681/ >/dev/null &&
-     curl -fsS --max-time 2 http://127.0.0.1:9222/json/version >/dev/null &&
-     (echo > /dev/tcp/127.0.0.1/5900); then exit 0; fi
+  healthy && exit 0
   sleep .5
 done
 exit 1`;
