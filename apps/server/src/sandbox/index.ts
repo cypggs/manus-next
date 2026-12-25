@@ -19,7 +19,9 @@ export function createSandboxService(config: AppConfig): SandboxService {
     restartServices: () => computer.ensure(true),
     onStatusChange: listener => computer.subscribe(listener),
 
-    execCommand: (command, options = {}) => computer.use(async box => {
+    execCommand: (command, options = {}) => options.passive
+    ? computer.observe(box => box.commands.run(command, { timeoutMs: options.timeoutMs, cwd: ROOT }))
+    : computer.use(async box => {
       const timeoutMs = options.timeoutMs ?? 60_000;
       const signal = options.signal;
       if (signal?.aborted) return { stdout: '', stderr: 'Command aborted', exitCode: 143 };

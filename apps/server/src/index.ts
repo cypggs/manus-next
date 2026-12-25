@@ -7,8 +7,7 @@ import { loadConfig } from './config.js';
 import { createOrchestratorService } from './orchestrator/index.js';
 import { createSandboxService } from './sandbox/index.js';
 
-export async function startServer() {
-  const config = loadConfig();
+export async function startServer(config = loadConfig()) {
   const app = express();
 
   app.use(cors());
@@ -61,18 +60,17 @@ export async function startServer() {
     });
   });
 
+  const onSignal = () => void shutdown().finally(() => process.exit(0));
   const shutdown = async () => {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
     await orchestrator.shutdown().catch(() => {});
     await sandbox.shutdown().catch(() => {});
     server.close();
   };
 
-  process.on('SIGINT', () => {
-    void shutdown().finally(() => process.exit(0));
-  });
-  process.on('SIGTERM', () => {
-    void shutdown().finally(() => process.exit(0));
-  });
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
 
   return { app, server, config, sandbox, orchestrator, shutdown };
 }

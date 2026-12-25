@@ -1,8 +1,7 @@
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  Sandbox, SandboxNotFoundError, SandboxNotRunningError, SandboxUnreachableError
+  GuestUnresponsiveError, Sandbox, SandboxNotFoundError, SandboxNotRunningError, SandboxUnreachableError
 } from 'e2b';
 import { z } from 'zod';
 import type { SharedSandboxInfo } from '@manus-next/shared';
@@ -14,6 +13,7 @@ import { Mirror } from './mirror.js';
 const stateSchema = z.object({
   sandboxId: z.string().min(1),
   trafficAccessToken: z.string().min(1),
+  paused: z.boolean().optional(),
   restoring: z.boolean().optional()
 });
 
@@ -29,7 +29,11 @@ export class Computer {
   private started = 0;
   private renewed = 0;
   private timer?: NodeJS.Timeout;
+  private active = 0;
+  private activity = 0;
   private syncing?: Promise<void>;
+  private pausing?: Promise<void>;
+  private renewing?: Promise<void>;
   readonly mirror: Mirror;
 
   constructor(private readonly config: AppConfig) {
@@ -42,7 +46,22 @@ export class Computer {
       desktopEmbedUrl: '/api/computer/desktop/desktop.html',
       terminalEmbedUrl: '/api/computer/terminal/'
     };
-    if (existsSync(this.stateFile)) void this.ensure().catch(() => {});
+    // A saved id is dormant locally until the first explicit request. Even an
+    // older saved instance may have auto-paused while this process was down.
+    try {
+      const state = this.readState();
+      if (state) Object.assign(this.info, { sandboxId: state.sandboxId, status: 'paused', expiresAt: null });
+    } catch {
+      this.update({ status: 'error', error: 'Cannot read computer state' });
+    }
+  }
+
+  private readState() {
+    try {
+      return stateSchema.parse(JSON.parse(readFileSync(this.stateFile, 'utf8')));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 
   getInfo(): SharedSandboxInfo {
@@ -67,12 +86,7 @@ export class Computer {
   private async open(restart: boolean) {
     const { e2bApiKey: apiKey, e2bTemplateId, sandboxTimeoutMs: timeoutMs } = this.config;
     if (!apiKey) throw new PublicError(503, 'Computer credentials are not configured');
-    let state;
-    try {
-      state = stateSchema.parse(JSON.parse(await readFile(this.stateFile, 'utf8')));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    const state = this.readState();
     this.update({
       status: state ? 'reconnecting' : 'booting', sandboxId: state?.sandboxId ?? null,
       desktopReady: false, terminalReady: false, browserCdpReady: false, error: null
@@ -80,7 +94,10 @@ export class Computer {
     let box: Sandbox | undefined;
     if (state) {
       try {
-        box = await Sandbox.connect(state.sandboxId, { apiKey, timeoutMs });
+        box = await Sandbox.connect(state.sandboxId, { apiKey, timeoutMs }).catch(error => {
+          if (!(error instanceof GuestUnresponsiveError)) throw error;
+          return Sandbox.connect(state.sandboxId, { apiKey, timeoutMs, onResume: 'reboot' });
+        });
       } catch (error) {
         // A transient control-plane/network failure must never fork the computer.
         if (!(error instanceof SandboxNotFoundError)) throw error;
@@ -89,9 +106,9 @@ export class Computer {
     const created = !box;
     const restoring = created || !!state?.restoring;
     box ??= await Sandbox.create(e2bTemplateId, {
-      apiKey, timeoutMs, network: { allowPublicTraffic: false }, secure: true
+      apiKey, timeoutMs, network: { allowPublicTraffic: false }, secure: true, lifecycle: { onTimeout: 'pause' }
     });
-    const current = { sandboxId: box.sandboxId, trafficAccessToken: box.trafficAccessToken };
+    const current = { paused: false, sandboxId: box.sandboxId, trafficAccessToken: box.trafficAccessToken };
     // Persist before bootstrap so a retry reuses this instance after partial startup.
     try {
       if (!box.trafficAccessToken) throw new PublicError(503, 'Private computer access unavailable');
@@ -115,14 +132,10 @@ export class Computer {
     const { sandboxTimeoutMs } = this.config;
     try {
       const box = this.box;
-      if (box && !restart && await box.isRunning({ requestTimeoutMs: 8_000 }).catch(() => false)) {
-        if (Date.now() - this.renewed >= sandboxTimeoutMs / 2) {
-          await box.setTimeout(sandboxTimeoutMs);
-          this.renewed = Date.now();
-        }
-      } else {
+      if (!box || restart || !await box.isRunning({ requestTimeoutMs: 8_000 }).catch(() => false)) {
         await this.open(restart);
       }
+      this.touch();
       this.update({
         status: 'ready', sandboxId: this.box!.sandboxId, error: this.backupError,
         desktopReady: true, terminalReady: true, browserCdpReady: true,
@@ -142,6 +155,8 @@ export class Computer {
 
   ensure(restart = false): Promise<SharedSandboxInfo> {
     if (this.stopped) return Promise.reject(new PublicError(503, 'Computer service stopped'));
+    this.touch();
+    if (!this.active) clearTimeout(this.timer);
     if (this.pending) {
       // An explicit restart arriving during a health check still has to run.
       if (restart && !this.restarting) return this.pending.then(() => this.ensure(true));
@@ -149,25 +164,99 @@ export class Computer {
     }
     this.restarting = restart;
     // Defer until pending is installed, even for reentrant status listeners.
-    this.pending = Promise.resolve().then(() => this.ready(restart)).finally(() => {
+    this.pending = Promise.resolve(this.pausing).then(() => this.ready(restart)).finally(() => {
       this.pending = undefined;
       this.schedule();
     });
     return this.pending;
   }
 
+  touch() {
+    this.activity++;
+    this.info.lastActiveAt = new Date().toISOString();
+  }
+
   private schedule() {
-    if (this.stopped || this.timer || !this.config.e2bApiKey) return;
-    const interval = Math.min(this.box ? 30_000 : 5_000, this.config.sandboxTimeoutMs / 3);
+    clearTimeout(this.timer);
+    const box = this.box;
+    if (!box || this.stopped || this.pausing) return;
+    const { sandboxTimeoutMs: ttl, sandboxIdleTimeoutMs: idle } = this.config;
+    const remaining = this.renewed + ttl - Date.now();
+    if (this.active) {
+      // Only an open operation or socket gets recurring TTL extensions.
+      if (!this.renewing) {
+        this.timer = setTimeout(() => this.renew(box), Math.max(0, remaining - ttl / 2));
+        this.timer.unref();
+      }
+      return;
+    }
+
+    if (this.pending) return;
+    // A recently finished operation may have used up most of the lease.
+    // Top it up once, leaving time for the final mirror and pause RPC.
+    if (remaining < Math.min(ttl * 0.9, idle + 30_000)) this.renew(box);
+    const epoch = this.activity;
     this.timer = setTimeout(() => {
-      this.timer = undefined;
-      void this.ensure().then(() => {
-        if (this.box && !this.syncing && !this.stopped) {
-          this.syncing = this.snapshot(this.box).finally(() => { this.syncing = undefined; });
-        }
-      }).catch(() => {});
-    }, interval);
+      const sync = this.pauseIfIdle(box, epoch).finally(() => {
+        if (this.syncing === sync) this.syncing = undefined;
+      });
+      this.syncing = sync;
+    }, idle);
     this.timer.unref();
+  }
+
+  private renew(box: Sandbox) {
+    if (this.renewing || this.stopped || this.box !== box) return;
+    const ttl = this.config.sandboxTimeoutMs;
+    this.renewing = box.setTimeout(ttl).then(() => {
+      if (this.box !== box) return;
+      this.renewed = Date.now();
+      this.update({ expiresAt: new Date(this.renewed + ttl).toISOString() });
+    }).catch(() => {
+      if (this.box === box) this.update({ error: 'Computer lease extension failed' });
+    }).finally(() => {
+      this.renewing = undefined;
+      if (this.active && !this.stopped && this.box) {
+        if (this.box !== box) return this.schedule();
+        this.timer = setTimeout(() => this.renew(box), Math.max(1000, this.renewed + ttl / 2 - Date.now()));
+        this.timer.unref();
+      }
+    });
+  }
+
+  private async pauseIfIdle(box: Sandbox, epoch: number) {
+    await this.snapshot(box);
+    await this.renewing;
+    // Activity can proceed during the mirror. Only the actual pause and state
+    // commit are exclusive with ensure(), which waits for this promise.
+    if (this.stopped || this.active || this.pending || this.box !== box || this.activity !== epoch) return;
+    this.pausing = Promise.resolve().then(async () => {
+      await box.pause();
+      this.box = undefined;
+      this.started = 0;
+      await savePrivate(this.stateFile, JSON.stringify({
+        sandboxId: box.sandboxId, trafficAccessToken: box.trafficAccessToken, paused: true
+      }));
+      this.update({
+        status: 'paused', desktopReady: false, terminalReady: false,
+        browserCdpReady: false, expiresAt: null
+      });
+    }).catch(() => {
+      // A failed RPC may still have reached E2B. Reconnect by id on demand.
+      this.box = undefined;
+      this.update({
+        status: 'error', error: 'Computer pause failed', desktopReady: false,
+        terminalReady: false, browserCdpReady: false, expiresAt: null
+      });
+    }).finally(() => { this.pausing = undefined; });
+    await this.pausing;
+  }
+
+  async observe<T>(action: (box: Sandbox) => Promise<T>): Promise<T> {
+    if (!this.box || this.stopped || this.info.status !== 'ready' || this.pausing || this.syncing) {
+      throw new PublicError(503, 'Computer unavailable');
+    }
+    return action(this.box).catch(error => { throw publicError(error); });
   }
 
   async snapshot(box: Sandbox) {
@@ -184,9 +273,11 @@ export class Computer {
   }
 
   async use<T>(action: (box: Sandbox) => Promise<T>): Promise<T> {
-    if (!this.box || this.pending || this.stopped) await this.ensure();
+    if (!this.box || this.pending || this.pausing || this.stopped) await this.ensure();
     const box = this.box!;
-    this.info.lastActiveAt = new Date().toISOString();
+    this.active++;
+    this.touch();
+    this.schedule();
     try {
       return await action(box);
     } catch (error) {
@@ -197,6 +288,10 @@ export class Computer {
         await this.ensure().catch(() => {});
       }
       throw publicError(error);
+    } finally {
+      this.active--;
+      this.touch();
+      this.schedule();
     }
   }
 
@@ -205,6 +300,7 @@ export class Computer {
     clearTimeout(this.timer);
     await this.pending?.catch(() => {});
     await this.syncing;
+    await this.renewing;
     if (this.box) await this.snapshot(this.box);
     this.listeners.clear();
     // Leave the private instance alive for reconnect until its E2B timeout.

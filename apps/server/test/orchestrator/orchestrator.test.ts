@@ -59,6 +59,29 @@ afterEach(async () => {
 });
 
 describe('Invisible Parent + Child dual-model engine (scripted LLM unit tests)', () => {
+  it('starts waking on every main and side message without blocking a direct reply', async () => {
+    const sandbox = new FakeSandbox();
+    sandbox.infoStatus = 'paused';
+    const wake = makeDeferred();
+    sandbox.ensureReady = async () => {
+      sandbox.ensureReadyCalls++;
+      await wake.promise;
+      return sandbox.getInfo();
+    };
+    const { engine } = createEngine(sandbox, routerLlm({}), {}, { autoMemoryExtraction: false });
+    trackEngine(engine);
+    const side = engine.createSideSession('test');
+    for (const id of ['main', side.id, 'main']) {
+      const before = sandbox.ensureReadyCalls;
+      engine.postUserMessage(id, { content: '你好' });
+      expect(sandbox.ensureReadyCalls).toBe(before + 1);
+      expect(await engine.waitForIdle(1000)).toBe(true);
+      expect(engine.store.listMessages(id).at(-1)?.content).toBe('默认父回复');
+      expect(engine.store.listTaskRuns(id)).toHaveLength(0);
+    }
+    wake.resolve();
+  });
+
   it('executes full Child Plan-Act-Verify loop with all sandbox tools, screenshots, artifacts, summary and memory extraction', async () => {
     const sandbox = new FakeSandbox();
     const llm = routerLlm({
@@ -749,7 +772,9 @@ describe('Parent personal-agent tools (memory, goals, automations) & SSE streami
     engine.dispatchChildTask('main', { goal: '占位长任务' });
     await new Promise((r) => setTimeout(r, 20));
     const before = engine.store.listTaskRuns('main').length;
+    const wakes = sandbox.ensureReadyCalls;
     const trig = await engine.triggerAutomation(auto.id);
+    expect(sandbox.ensureReadyCalls).toBe(wakes + 1);
     expect(trig.ok).toBe(false);
     expect(trig.outcome).toBe('skipped: target session busy');
     expect(engine.store.listTaskRuns('main')).toHaveLength(before);

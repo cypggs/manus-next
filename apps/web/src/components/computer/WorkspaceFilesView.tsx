@@ -38,6 +38,7 @@ type PreviewMode = 'preview' | 'source' | 'edit';
 export function WorkspaceFilesView() {
   const {
     sandbox,
+    computerTab,
     selectedFilePath,
     setSelectedFilePath,
     filesRefreshNonce,
@@ -98,8 +99,9 @@ export function WorkspaceFilesView() {
   }, []);
 
   useEffect(() => {
-    void loadDirectory(currentDir);
-  }, [currentDir, filesRefreshNonce, loadDirectory]);
+    // The workbench mounts this view even on the default replay tab.
+    if (computerTab === 'files') void loadDirectory(currentDir);
+  }, [computerTab, currentDir, filesRefreshNonce, loadDirectory]);
 
   /* Load selected file when selectedFilePath changes */
   useEffect(() => {
